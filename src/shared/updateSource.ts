@@ -15,8 +15,8 @@ export const FORK_GITHUB_LATEST_RELEASE_URL = `${FORK_GITHUB_RELEASES_URL}/lates
  * 当前 fork 仓库所基于的上游官方基线信息，用于过滤旧版本误报并计算合并影响。
  */
 export const FORK_UPSTREAM_BASE = {
-  version: '3.2.0',
-  commit: 'a4d0459',
+  version: '3.3.0',
+  commit: 'f2411274',
   repo: `${UPSTREAM_OWNER}/${UPSTREAM_REPO}`
 } as const
 
@@ -97,7 +97,7 @@ export function isInAppUpdateSource(source: SelectableUpdateSource): boolean {
 }
 
 /**
- * 从下载源列表中选择默认渠道，可按偏好优先选择我的源或官方源。
+ * 优先按来源筛选下载渠道，兼容旧版只提供渠道名称的清单。
  * @param sources 当前版本可用的下载源列表。
  * @param preferredOrigin 用户偏好的更新源归属；未传时保持原有官方源优先逻辑。
  * @returns 默认下载源标识；没有可用来源时返回 null。
@@ -106,18 +106,22 @@ export function getDefaultUpdateSourceID(
   sources: SelectableUpdateSource[],
   preferredOrigin?: UpdateOrigin
 ): number | null {
-  const mySource = sources.find(
+  // 官方服务不可用时，GitHub 回退渠道的名称会带上仓库名。
+  const official =
+    preferredOrigin === 'official' ? sources.filter((s) => s.origin === 'official') : []
+  const candidates = official.length ? official : sources
+  const mySource = candidates.find(
     (source) => source.origin === 'mine' || source.id === MY_UPDATE_SOURCE_ID
   )
-  const officialSource = sources.find((source) => source.platformName.trim() === '官方源')
-  const githubSource = sources.find(
+  const officialSource = candidates.find((source) => source.platformName.trim() === '官方源')
+  const githubSource = candidates.find(
     (source) => source.platformName.trim().toLowerCase() === 'github'
   )
 
   if (preferredOrigin === 'mine' && mySource) {
     return mySource.id
   }
-  return officialSource?.id ?? githubSource?.id ?? mySource?.id ?? sources[0]?.id ?? null
+  return officialSource?.id ?? githubSource?.id ?? mySource?.id ?? candidates[0]?.id ?? null
 }
 
 /**

@@ -183,7 +183,7 @@ test('设置页更新偏好与更新弹窗多源自由切换端到端验证', as
           feedUrl: 'https://github.com/flycodeu/ZTools/releases/download/v0.0.2',
           origin: 'mine',
           version: '0.0.2',
-          changelog: '### 我的源 v0.0.2\n- 新增自定义插件增强'
+          changelog: '### 我的源 v0.0.2\n- 新增自定义插件增强\n\n<form><input></form>'
         },
         {
           id: 1,
@@ -285,6 +285,7 @@ test('设置页更新偏好与更新弹窗多源自由切换端到端验证', as
     await sourceSelect.selectOption('-100')
     await expect(updatePage.locator('.title')).toContainText('0.0.2')
     await expect(updatePage.locator('.changelog')).toContainText('新增自定义插件增强')
+    await expect(updatePage.locator('.changelog form, .changelog input')).toHaveCount(0)
     await expect(updatePage.locator('.confirm')).toContainText('下载并安装')
 
     // 验证较长的“我的源”文案被截断约束在左侧区域内，不与“稍后更新”按钮重叠。

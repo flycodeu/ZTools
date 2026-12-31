@@ -1,4 +1,6 @@
+import { MainWindowClient, type MainWindowSource } from '../../common/mainWindowClient'
 import { app, dialog, IpcMainInvokeEvent, ipcMain } from 'electron'
+import { updateMacWindowBackground } from '../../appMain.js'
 import type { PluginManager } from '../../managers/pluginManager'
 import windowManager from '../../managers/windowManager.js'
 import dndManager from '../../core/dndManager.js'
@@ -20,6 +22,8 @@ import { promises as fs } from 'fs'
 import settingsAPI from '../renderer/settings.js'
 import systemAPI from '../renderer/system.js'
 import windowAPI from '../renderer/window.js'
+import { getPluginHostWindow } from './pluginHostWindow'
+import { getHostWindowMaterial } from '../../utils/windowMaterial'
 import pluginToolsAPI from './tools'
 import databaseAPI from '../shared/database'
 import { analyzeImage } from '../shared/imageAnalysis'
@@ -31,9 +35,11 @@ import {
   type CommandAliasStore
 } from '@shared/commandShared'
 import { normalizeSearchWallpaperConfig, type SearchWallpaperConfig } from '@shared/searchWallpaper'
+import type { MacWindowBackground } from '@shared/macWindowBackground'
 import { registerInternalApiChannel } from '../../core/internalPlugins'
 import { getScheduledTaskService } from '../../core/scheduledTasks/runtime'
 import type { ScheduledTaskDraft } from '@shared/scheduledTasks'
+import { getMarketInstallHistory } from '../../core/storage/marketInstallHistory'
 
 /**
  * 权限错误类
@@ -51,20 +57,21 @@ export class PermissionDeniedError extends Error {
  * @param event IPC 事件对象
  * @param apiName 可选的通道名；提供时按通道粒度判定（完全授权或该通道被单独授权均放行），
  *                缺省时退化为仅完全授权（内置名单 / 手动名单）可调用
- * @returns 是否允许调用（授权插件或主渲染进程）
+ * @returns 是否允许调用；仅已识别且获得授权的插件可调用，无法确认身份的调用方一律拒绝
  */
 export function requireInternalPlugin(
   pluginManager: PluginManager | null,
   event: IpcMainInvokeEvent,
   apiName?: string
 ): boolean {
-  if (!pluginManager) return true // 没有 pluginManager，允许通过
-  const pluginInfo = pluginManager.getPluginInfoByWebContents(event.sender)
+  // 没有 pluginManager 就无法确认调用方身份，按拒绝处理。
+  if (!pluginManager) return false
+  // 插件创建的子窗口也按所属插件鉴权，避免被误判成宿主页面而绕过授权。
+  const pluginInfo = pluginManager.getInternalApiCallerInfo(event.sender)
 
-  if (!pluginInfo) {
-    // 不是插件调用（可能是主渲染进程），允许通过
-    return true
-  }
+  // 宿主页面不会调用 internal 通道；无法识别为插件的页面（例如共享插件会话的 webview）
+  // 同样会加载宿主 preload，不能因为"不是插件"就默认放行。
+  if (!pluginInfo) return false
 
   // 完全授权（内置插件或手动录入名单）放行所有通道
   if (pluginInfo.canUseInternalApi) return true
@@ -81,16 +88,16 @@ export function requireInternalPlugin(
  * 提供与主渲染进程相同的 API，但仅限内置插件调用
  * 采用转发策略：将内置插件的 API 调用转发到已有的 renderer API
  */
-export class InternalPluginAPI {
+export class InternalPluginAPI extends MainWindowClient {
   /** 当前用于鉴权和插件查询的插件管理器。 */
   private pluginManager: PluginManager | null = null
   /** 当前主窗口实例，供部分内部能力复用。 */
-  private mainWindow: Electron.BrowserWindow | null = null
 
   /**
    * 初始化内置插件专用 API，并注册对应的 IPC 通道。
+   * @returns 无返回值。
    */
-  public init(mainWindow: Electron.BrowserWindow, pluginManager: PluginManager): void {
+  public init(mainWindow: MainWindowSource, pluginManager: PluginManager): void {
     this.mainWindow = mainWindow
     this.pluginManager = pluginManager
     this.setupIPC()
@@ -373,6 +380,11 @@ export class InternalPluginAPI {
     this.handleInternal('internal:kill-plugin', async (event, pluginPath: string) => {
       this.requireApi(event, 'internal:kill-plugin')
       return pluginsAPI.killPlugin(pluginPath)
+    })
+
+    this.handleInternal('internal:get-market-install-history', (event) => {
+      this.requireApi(event, 'internal:get-market-install-history')
+      return getMarketInstallHistory()
     })
 
     this.handleInternal('internal:fetch-plugin-market', async (event) => {
@@ -833,6 +845,15 @@ export class InternalPluginAPI {
       return await windowAPI.setWindowOpacity(opacity)
     })
 
+    this.handleInternal(
+      'internal:update-mac-window-background',
+      (event, mode: keyof MacWindowBackground, color: string | null, preview: boolean) => {
+        // 使用内置设置通道的现有鉴权，避免普通插件修改宿主外观。
+        this.requireApi(event, 'internal:update-mac-window-background')
+        updateMacWindowBackground(mode, color, preview)
+      }
+    )
+
     this.handleInternal('internal:set-window-default-height', async (event, height: number) => {
       this.requireApi(event, 'internal:set-window-default-height')
       return await settingsAPI.setWindowDefaultHeight(height)
@@ -871,17 +892,9 @@ export class InternalPluginAPI {
       return await windowAPI.setTrayIconVisible(visible)
     })
 
-    this.handleInternal(
-      'internal:set-window-material',
-      async (event, material: 'mica' | 'acrylic' | 'none') => {
-        this.requireApi(event, 'internal:set-window-material')
-        return await windowAPI.setWindowMaterial(material)
-      }
-    )
-
-    this.handleInternal('internal:get-window-material', async (event) => {
+    this.handleInternal('internal:get-window-material', (event) => {
       this.requireApi(event, 'internal:get-window-material')
-      return await windowAPI.getWindowMaterial()
+      return getHostWindowMaterial(getPluginHostWindow(event.sender, this.mainWindow))
     })
 
     this.handleInternal('internal:set-launch-at-login', async (event, enabled: boolean) => {

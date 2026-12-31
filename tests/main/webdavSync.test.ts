@@ -1,9 +1,13 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'http'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import { StorageManager } from '../../src/main/core/storage/storageManager'
+import {
+  getMarketInstallHistory,
+  saveFirstMarketInstall
+} from '../../src/main/core/storage/marketInstallHistory'
 import { WebdavHttpClient, WebdavHttpError } from '../../src/main/core/sync/webdavHttpClient'
 import { WebDAVSyncClient } from '../../src/main/core/sync/webdavSyncClient'
 import {
@@ -286,7 +290,7 @@ describe('WebDAV 同步地址校验、HTTP 客户端与双端同步', () => {
     await expect(badAuth.testConnection()).rejects.toThrow(WebdavHttpError)
   })
 
-  it('双设备 WebDAVSyncClient 应基于真实 LMDB 完成文档、附件与删除双向同步，空闲轮询命中 304', async () => {
+  it('双设备 WebDAV 同步文档、安装记录、附件与删除，空闲轮询命中 304', async () => {
     const server = await startMockWebdavServer()
     const managerA = new StorageManager({ homeDir: makeTempRoot(), mapSize: 64 * 1024 * 1024 })
     const managerB = new StorageManager({ homeDir: makeTempRoot(), mapSize: 64 * 1024 * 1024 })
@@ -297,6 +301,14 @@ describe('WebDAV 同步地址校验、HTTP 客户端与双端同步', () => {
     const clientB = new WebDAVSyncClient(dbB)
 
     try {
+      // 首次安装记录的键带 ISO 时间，需经 WebDAV 安全路径映射后还原。
+      const install = {
+        name: 'webdav-history',
+        title: '安装记录测试',
+        installedOn: 'win32',
+        installedAt: '2026-01-01T00:00:00Z'
+      }
+      saveFirstMarketInstall(dbA, install)
       dbA.put({ _id: 'ZTOOLS/user-settings', data: { theme: 'dark', syncVia: 'webdav' } })
       dbA.put({ _id: 'PLUGIN/demo-plugin/config', data: { count: 42 } })
       dbA.postAttachment('ZTOOLS/avatar', Buffer.from('mock-avatar-png-bytes'), 'image/png')
@@ -330,8 +342,15 @@ describe('WebDAV 同步地址校验、HTTP 客户端与双端同步', () => {
 
       // 设备 B 连接同一坚果云子路径，应拉取所有文档与二进制附件。
       const configB = { ...configA, deviceId: 'device-b' }
+      const onPull = vi.fn()
+      clientB.on('pull', onPull)
       await waitForSyncLive(clientB, () => clientB.start(configB))
 
+      // 个人中心靠拉取通知刷新列表，需同时核对事件和实际落盘结果。
+      expect(getMarketInstallHistory(dbB)).toEqual([install])
+      expect(onPull).toHaveBeenCalledWith(
+        expect.arrayContaining([expect.objectContaining({ data: install })])
+      )
       expect(dbB.get('ZTOOLS/user-settings')?.data).toEqual({ theme: 'dark', syncVia: 'webdav' })
       expect(dbB.get('PLUGIN/demo-plugin/config')?.data).toEqual({ count: 42 })
       expect(Buffer.from(dbB.getAttachment('ZTOOLS/avatar') || []).toString('utf8')).toBe(

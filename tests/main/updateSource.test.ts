@@ -5,7 +5,8 @@ import {
   GITHUB_LATEST_RELEASE_URL,
   GITHUB_RELEASES_URL,
   GITHUB_REPOSITORY_URL,
-  isInAppUpdateSource
+  isInAppUpdateSource,
+  type SelectableUpdateSource
 } from '../../src/shared/updateSource'
 
 describe('GitHub update source', () => {
@@ -36,6 +37,15 @@ describe('GitHub update source', () => {
         { id: 1, platformName: 'GitHub', isDirect: true }
       ])
     ).toBe(1)
+  })
+
+  it('官方服务不可用时，按来源选中带仓库名的 GitHub 回退渠道', () => {
+    const sources: SelectableUpdateSource[] = [
+      { id: -100, origin: 'mine', platformName: '我的源', isDirect: true },
+      { id: 1, origin: 'official', platformName: 'GitHub (官方 ZToolsCenter)', isDirect: false }
+    ]
+    expect(getDefaultUpdateSourceID(sources, 'official')).toBe(1)
+    expect(getDefaultUpdateSourceID(sources, 'mine')).toBe(-100)
   })
 
   it('falls back to the first source when GitHub is unavailable', () => {

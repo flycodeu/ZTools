@@ -21,7 +21,8 @@ async function launchTestApp(dataRoot: string, legacyRoot: string): Promise<Elec
       ),
       ZTOOLS_DATA_ROOT: dataRoot,
       ZTOOLS_E2E: '1',
-      ZTOOLS_LEGACY_USER_DATA_PATH: legacyRoot
+      ZTOOLS_LEGACY_USER_DATA_PATH: legacyRoot,
+      ZTOOLS_SETTING_DEV_SERVER_URL: 'http://127.0.0.1:15177'
     }
   })
 }
@@ -77,6 +78,8 @@ test('时间戳内置插件可转换日期、解析时间戳并计算时间间�
     const searchInput = page.locator('.search-input')
 
     await expect(searchInput).toBeVisible()
+    // 等待首次唤醒完成，避免宿主清空提前输入的检索词。
+    await expect(searchInput).toBeFocused()
     await searchInput.fill('时间戳')
     const timestampResult = page
       .locator('.app-item, .list-item')

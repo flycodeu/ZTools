@@ -2,9 +2,15 @@ import { app, BrowserWindow, ipcMain, Menu, WebContentsView } from 'electron'
 import { fileURLToPath, pathToFileURL } from 'url'
 import { v4 as uuidv4 } from 'uuid'
 import databaseAPI from '../api/shared/database'
-import { applyWindowMaterial } from '../utils/windowUtils'
+import { WindowManager as NativeWindowManager } from './native/index.js'
+import { isWindows11 } from '../utils/windowUtils'
+import {
+  getHostWindowMaterial,
+  getWindowsHostWindowOptions,
+  initializeWindowsHostWindowMaterial
+} from '../utils/windowMaterial'
+import { getCurrentPluginThemeState } from './pluginTheme'
 import { GLOBAL_SCROLLBAR_CSS } from './globalStyles.js'
-import lmdbInstance from './lmdb/lmdbInstance'
 import devToolsShortcut, { getDevToolsMode } from '../utils/devToolsShortcut'
 import { WINDOW_WIDTH } from '../common/constants'
 import { registerExternalLinkInterceptor } from '../managers/pluginManager'
@@ -147,22 +153,6 @@ class DetachedWindowManager {
   }
 
   /**
-   * 应用窗口材质（Windows 11）
-   */
-  private async applyWindowMaterial(win: BrowserWindow): Promise<void> {
-    try {
-      const settings = await lmdbInstance.promises.get('ZTOOLS/settings-general')
-      const material = (settings?.data?.windowMaterial as 'mica' | 'acrylic' | 'none') || 'none'
-
-      console.log('[DetachedWindow] 分离窗口应用材质:', material)
-      applyWindowMaterial(win, material)
-    } catch (error) {
-      console.error('[DetachedWindow] 读取窗口材质配置失败，使用默认值 (mica):', error)
-      applyWindowMaterial(win, 'none')
-    }
-  }
-
-  /**
    * 将分离窗口尺寸持久化到数据库（按插件名归档）
    */
   private persistWindowSize(pluginName: string, width: number, viewHeight: number): void {
@@ -289,9 +279,9 @@ class DetachedWindowManager {
         windowConfig.transparent = true
         windowConfig.vibrancy = 'fullscreen-ui'
       }
-      // Windows 系统配置（与主窗口保持一致）
+      // 分离后的窗口沿用主搜索窗口的原生 Accent 路径。
       else if (isWindows) {
-        windowConfig.backgroundColor = '#00000000' // 完全透明，让 Mica 材质显示
+        Object.assign(windowConfig, getWindowsHostWindowOptions())
         // 设置插件窗口独立图标
         if (options.logo) {
           try {
@@ -306,9 +296,13 @@ class DetachedWindowManager {
 
       const win = new BrowserWindow(windowConfig)
 
-      // Windows 11 应用窗口材质（与主窗口保持一致）
       if (isWindows) {
-        this.applyWindowMaterial(win)
+        initializeWindowsHostWindowMaterial(win)
+        if (isWindows11()) {
+          // 首次显示前指定原生圆角，避免 DWM 关闭过渡回退为直角矩形。
+          NativeWindowManager.setNativeWindowRoundedCorners(win.getNativeWindowHandle())
+        }
+
         // 设置插件窗口ID，避免任务栏窗口合并
         win.setAppDetails({
           appId: 'ZTools.' + pluginName
@@ -355,6 +349,14 @@ class DetachedWindowManager {
           height: bounds.height - currentTitlebarHeight
         })
         win.contentView.addChildView(pluginView)
+
+        // 页面随视图迁移，不会重新加载；通知它切换到分离宿主的实际材质。
+        if (isWindows && !pluginView.webContents.isDestroyed()) {
+          pluginView.webContents.send('update-theme-info', {
+            ...getCurrentPluginThemeState(),
+            windowMaterial: getHostWindowMaterial(win)
+          })
+        }
 
         // 如果需要自动聚焦子输入框，延迟聚焦搜索框（等待 DOM 渲染完成）
         if (options.autoFocusSubInput === true) {
@@ -812,24 +814,6 @@ class DetachedWindowManager {
         app.dock?.show()
       } else {
         app.dock?.hide()
-      }
-    }
-  }
-
-  /**
-   * 更新所有分离窗口的材质
-   */
-  public updateAllWindowsMaterial(material: 'mica' | 'acrylic' | 'none'): void {
-    for (const [windowId, info] of this.detachedWindowMap.entries()) {
-      try {
-        // 更新主进程窗口材质
-        applyWindowMaterial(info.window, material)
-        console.log(`[DetachedWindow] 分离窗口 ${windowId} 材质已更新为 ${material}`)
-
-        // 通知渲染进程更新样式
-        info.window.webContents.send('update-window-material', material)
-      } catch (error) {
-        console.error(`[DetachedWindow] 更新分离窗口 ${windowId} 材质失败:`, error)
       }
     }
   }

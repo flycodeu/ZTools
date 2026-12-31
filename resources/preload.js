@@ -103,7 +103,6 @@ let pluginOutCallback = null
 let pluginDetachCallback = null
 let mainPushCallback = null // { callback, selectCallback }
 let hotkeyRecordedCallback = null
-let windowMaterialChangeCallback = null
 let themeChangeCallback = null
 let logEntriesCallback = null
 let foundInPageCallback = null
@@ -248,11 +247,6 @@ const lazyMainPushSelect = lazyListen('main-push-select', (event, { selectData, 
 const lazyHotkeyRecorded = lazyListen('hotkey-recorded', (_e, shortcut) => {
   console.log('收到快捷键录制事件:', shortcut)
   if (hotkeyRecordedCallback) hotkeyRecordedCallback(shortcut)
-})
-
-// 窗口材质更新事件（由 internal.onUpdateWindowMaterial 触发注册）
-const lazyWindowMaterial = lazyListen('update-window-material', (_e, material) => {
-  if (windowMaterialChangeCallback) windowMaterialChangeCallback(material)
 })
 
 // 主题信息更新事件（由 onThemeChange 触发注册）
@@ -1152,6 +1146,12 @@ window.ztools = {
       await electron.ipcRenderer.invoke('internal:get-running-plugins'),
     killPlugin: async (pluginPath) =>
       await electron.ipcRenderer.invoke('internal:kill-plugin', pluginPath),
+    /**
+     * 读取当前账号的市场安装记录。
+     * @returns {Promise<Array>} 按安装时间排序的记录。
+     */
+    getMarketInstallHistory: () =>
+      electron.ipcRenderer.invoke('internal:get-market-install-history'),
     fetchPluginMarket: async () =>
       await electron.ipcRenderer.invoke('internal:fetch-plugin-market'),
     fetchPluginMarketRecommendations: async (limit) =>
@@ -1251,6 +1251,15 @@ window.ztools = {
     // ==================== 系统设置 API ====================
     setWindowOpacity: async (opacity) =>
       await electron.ipcRenderer.invoke('internal:set-window-opacity', opacity),
+    /**
+     * 预览或保存指定主题的 macOS 窗口背景色。
+     * @param {'light' | 'dark'} mode 要更新的主题
+     * @param {string | null} color RGBA 色值，传入 null 时恢复已保存的颜色
+     * @param {boolean} preview 是否仅更新窗口预览
+     * @returns {Promise<void>} 主进程完成更新后结束的 Promise
+     */
+    updateMacWindowBackground: (mode, color, preview) =>
+      electron.ipcRenderer.invoke('internal:update-mac-window-background', mode, color, preview),
     setWindowDefaultHeight: async (height) =>
       await electron.ipcRenderer.invoke('internal:set-window-default-height', height),
     /**
@@ -1260,8 +1269,6 @@ window.ztools = {
      */
     setCompactMainWindowHeader: async (enabled) =>
       await electron.ipcRenderer.invoke('internal:set-compact-main-window-header', enabled),
-    setWindowMaterial: async (material) =>
-      await electron.ipcRenderer.invoke('internal:set-window-material', material),
     getWindowMaterial: async () =>
       await electron.ipcRenderer.invoke('internal:get-window-material'),
     selectAvatar: async () => await electron.ipcRenderer.invoke('internal:select-avatar'),
@@ -1364,14 +1371,6 @@ window.ztools = {
      */
     updateSearchWallpaper: async (wallpaper) =>
       await electron.ipcRenderer.invoke('internal:update-search-wallpaper', wallpaper),
-
-    // 监听窗口材质更新
-    onUpdateWindowMaterial: (callback) => {
-      windowMaterialChangeCallback = callback
-      if (callback) {
-        lazyWindowMaterial.attach()
-      }
-    },
 
     // ==================== 应用更新 API ====================
     updaterCheckUpdate: async () =>
@@ -1560,7 +1559,8 @@ window.ztools = {
     },
 
     // ==================== 定时任务 API ====================
-    getScheduledTasks: async () => await electron.ipcRenderer.invoke('internal:get-scheduled-tasks'),
+    getScheduledTasks: async () =>
+      await electron.ipcRenderer.invoke('internal:get-scheduled-tasks'),
     saveScheduledTask: async (draft) =>
       await electron.ipcRenderer.invoke('internal:save-scheduled-task', draft),
     deleteScheduledTask: async (id) =>

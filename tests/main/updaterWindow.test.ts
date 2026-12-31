@@ -36,6 +36,17 @@ const mocks = vi.hoisted(() => {
   })
 
   return {
+    update: {
+      analysis: {
+        currentVersion: '3.1.0',
+        mySource: { hasUpdate: false },
+        officialSource: { latestVersion: '3.2.0', hasNewerThanBase: true }
+      },
+      myRelease: { latestVersion: null },
+      officialServerUpdate: { available: true, latestVersion: '3.2.0' },
+      officialPlatformInfo: { version: '3.2.0', changelog: 'Changes' },
+      mergedSources: []
+    },
     browserWindow,
     ipcListeners,
     latestWindow,
@@ -99,27 +110,19 @@ vi.mock('../../src/main/managers/windowManager', () => ({
   }
 }))
 
-vi.mock('../../src/main/utils/windowUtils.js', () => ({
-  applyWindowMaterial: vi.fn(),
-  getDefaultWindowMaterial: vi.fn(() => 'none')
+vi.mock('../../src/main/utils/windowMaterial', () => ({
+  getWindowsHostWindowOptions: vi.fn(() => ({})),
+  initializeWindowsHostWindowMaterial: vi.fn()
 }))
 
-vi.mock('../../src/main/api/serverUpdateCatalog', () => ({
-  fetchLatestServerUpdate: vi.fn(() =>
-    Promise.resolve({ available: true, latestVersion: '3.2.0' })
-  ),
-  resolvePlatformUpdateInfo: vi.fn(() =>
-    Promise.resolve({
-      version: '3.2.0',
-      changelog: 'Changes',
-      sources: []
-    })
-  )
+// 在双源查询入口隔离网络，避免定时器测试依赖真实发布记录。
+vi.mock('../../src/main/api/forkUpdateAnalyzer', () => ({
+  checkForkAndOfficialUpdates: vi.fn(async () => mocks.update)
 }))
 
 import { UpdaterAPI } from '../../src/main/api/updater'
 import databaseAPI from '../../src/main/api/shared/database.js'
-import { fetchLatestServerUpdate } from '../../src/main/api/serverUpdateCatalog'
+import { checkForkAndOfficialUpdates } from '../../src/main/api/forkUpdateAnalyzer'
 
 describe('updater window controls', () => {
   beforeEach(() => {
@@ -144,23 +147,23 @@ describe('updater window controls', () => {
     const updater = new UpdaterAPI()
     updater.init({ webContents: { send: vi.fn() } } as any)
     await vi.advanceTimersByTimeAsync(0)
-    expect(fetchLatestServerUpdate).toHaveBeenCalledTimes(1)
+    expect(checkForkAndOfficialUpdates).toHaveBeenCalledTimes(1)
     expect(mocks.browserWindow).toHaveBeenCalledTimes(1)
 
     await vi.advanceTimersByTimeAsync(30 * 60 * 1000)
-    expect(fetchLatestServerUpdate).toHaveBeenCalledTimes(2)
+    expect(checkForkAndOfficialUpdates).toHaveBeenCalledTimes(2)
     expect(mocks.browserWindow).toHaveBeenCalledTimes(1)
 
     updater.setAutoCheck(false)
     await vi.advanceTimersByTimeAsync(30 * 60 * 1000)
-    expect(fetchLatestServerUpdate).toHaveBeenCalledTimes(2)
+    expect(checkForkAndOfficialUpdates).toHaveBeenCalledTimes(2)
 
     updater.setAutoCheck(true)
     await vi.advanceTimersByTimeAsync(0)
-    expect(fetchLatestServerUpdate).toHaveBeenCalledTimes(3)
+    expect(checkForkAndOfficialUpdates).toHaveBeenCalledTimes(3)
     updater.cleanup()
     await vi.advanceTimersByTimeAsync(30 * 60 * 1000)
-    expect(fetchLatestServerUpdate).toHaveBeenCalledTimes(3)
+    expect(checkForkAndOfficialUpdates).toHaveBeenCalledTimes(3)
   })
 
   it('keeps automatic checks off when disabled while allowing manual checks', async () => {
@@ -169,17 +172,17 @@ describe('updater window controls', () => {
     const updater = new UpdaterAPI()
     updater.init({ webContents: { send: vi.fn() } } as any)
     await vi.advanceTimersByTimeAsync(30 * 60 * 1000)
-    expect(fetchLatestServerUpdate).not.toHaveBeenCalled()
+    expect(checkForkAndOfficialUpdates).not.toHaveBeenCalled()
 
     expect(await updater.checkUpdate()).toMatchObject({ success: true, hasUpdate: true })
-    expect(fetchLatestServerUpdate).toHaveBeenCalledOnce()
+    expect(checkForkAndOfficialUpdates).toHaveBeenCalledOnce()
     updater.cleanup()
   })
 
   it('does not notify when automatic checks are disabled during an in-flight request', async () => {
     vi.stubEnv('ZTOOLS_E2E', '0')
     let resolveUpdate!: (value: any) => void
-    vi.mocked(fetchLatestServerUpdate).mockImplementationOnce(
+    vi.mocked(checkForkAndOfficialUpdates).mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           resolveUpdate = resolve
@@ -188,7 +191,7 @@ describe('updater window controls', () => {
     const updater = new UpdaterAPI()
     updater.init({ webContents: { send: vi.fn() } } as any)
     updater.setAutoCheck(false)
-    resolveUpdate({ available: true, latestVersion: '3.2.0' })
+    resolveUpdate(mocks.update)
     await vi.advanceTimersByTimeAsync(0)
     expect(mocks.browserWindow).not.toHaveBeenCalled()
     updater.cleanup()

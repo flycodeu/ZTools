@@ -2,6 +2,7 @@
   <div
     ref="scrollContainerRef"
     class="scrollable-content"
+    :style="{ paddingBottom: navigationGrid.length ? '2px' : '0' }"
     @click="handleContainerClick"
     @scroll="scrollPosition = ($event.target as HTMLElement).scrollTop"
   >
@@ -1034,7 +1035,6 @@ defineExpose({
   overflow-y: auto;
   overflow-x: hidden;
   user-select: none;
-  padding: 0 0 2px 0;
   border-radius: 0;
 }
 

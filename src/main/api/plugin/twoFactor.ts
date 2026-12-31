@@ -33,12 +33,12 @@ let transferring = false
 
 /**
  * 通过系统对话框导出或恢复加密备份。
- * @param owner 当前插件所在窗口。
+ * @param getOwner 打开对话框时解析当前插件所在窗口。
  * @param request 备份操作及口令。
  * @returns 结果提示，取消选择时返回空字符串。
- * @throws {Error} 文件读写、密码或内容校验失败。
+ * @throws {Error} 窗口不可用、文件读写、密码或内容校验失败。
  */
-async function transfer(owner: BrowserWindow, request: Transfer): Promise<string> {
+async function transfer(getOwner: () => BrowserWindow, request: Transfer): Promise<string> {
   if (transferring) throw new Error('正在处理另一份备份')
   transferring = true
   try {
@@ -51,7 +51,7 @@ async function transfer(owner: BrowserWindow, request: Transfer): Promise<string
       if (!vault.accounts.length) throw new Error('没有可导出的账号')
       const data = await encryptBackup(JSON.stringify(vault), request.password)
       const result = await windowManager.withBlurHideSuppressed(() =>
-        dialog.showSaveDialog(owner, {
+        dialog.showSaveDialog(getOwner(), {
           title: '导出加密备份',
           defaultPath: 'ZTools-2FA.z2fa',
           filters
@@ -66,7 +66,11 @@ async function transfer(owner: BrowserWindow, request: Transfer): Promise<string
     }
 
     const result = await windowManager.withBlurHideSuppressed(() =>
-      dialog.showOpenDialog(owner, { title: '导入加密备份', properties: ['openFile'], filters })
+      dialog.showOpenDialog(getOwner(), {
+        title: '导入加密备份',
+        properties: ['openFile'],
+        filters
+      })
     )
     if (result.canceled || !result.filePaths.length) return ''
     const file = result.filePaths[0]
@@ -81,7 +85,7 @@ async function transfer(owner: BrowserWindow, request: Transfer): Promise<string
     } catch (error) {
       if (!(error instanceof UnreadableVaultError)) throw error
       const choice = await windowManager.withBlurHideSuppressed(() =>
-        dialog.showMessageBox(owner, {
+        dialog.showMessageBox(getOwner(), {
           type: 'warning',
           buttons: ['取消', '恢复'],
           defaultId: 0,
@@ -104,11 +108,15 @@ async function transfer(owner: BrowserWindow, request: Transfer): Promise<string
 
 /**
  * 注册内置 2FA 页面的专属操作，密钥留在主进程。
- * @param mainWindow 主搜索窗口。
+ * @param getMainWindow 主搜索窗口提供器。
  * @param manager 插件运行实例管理器。
  * @returns 无返回值。
+ * @throws {Error} IPC 通道注册失败。
  */
-export function initTwoFactor(mainWindow: BrowserWindow, manager: PluginManager): void {
+export function initTwoFactor(
+  getMainWindow: () => BrowserWindow | null,
+  manager: PluginManager
+): void {
   const directory = path.join(getInternalPluginPath('two-factor'), app.isPackaged ? '' : 'public')
   const entry = pathToFileURL(path.join(directory, 'index.html')).href
 
@@ -126,9 +134,20 @@ export function initTwoFactor(mainWindow: BrowserWindow, manager: PluginManager)
 
     try {
       if (request.action === 'export' || request.action === 'import') {
-        const owner =
-          detachedWindowManager.getWindowByPluginWebContents(event.sender.id) || mainWindow
-        const message = await transfer(owner, request)
+        /**
+         * 查找仍在显示该插件的宿主。
+         * @returns 当前分离窗口或主窗口。
+         * @throws {Error} 插件或窗口已关闭。
+         */
+        function getOwner(): BrowserWindow {
+          // 加解密等待期间，插件可能已分离或随主窗口休眠。
+          if (event.sender.isDestroyed()) throw new Error('2FA 窗口已关闭')
+          const owner =
+            detachedWindowManager.getWindowByPluginWebContents(event.sender.id) ?? getMainWindow()
+          if (!owner || owner.isDestroyed()) throw new Error('2FA 窗口已关闭')
+          return owner
+        }
+        const message = await transfer(getOwner, request)
         return message ? { message, ...snapshot(readVault(), Date.now()) } : { canceled: true }
       }
 

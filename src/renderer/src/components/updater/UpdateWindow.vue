@@ -127,6 +127,7 @@
 </template>
 
 <script setup lang="ts">
+import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import logo from '../../assets/logo.png'
@@ -232,9 +233,12 @@ const mergeImpactLevelLabel = computed(() => {
   return '待检查'
 })
 
-// 解析 Markdown
+// 切换渠道后也要先消毒，再把远端更新日志交给 v-html。
 const parsedChangelog = computed(() => {
-  return marked.parse(displayedChangelog.value)
+  return DOMPurify.sanitize(marked.parse(displayedChangelog.value, { async: false }), {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ['style', 'form', 'input', 'button']
+  })
 })
 
 const isBusy = computed(() => status.value === 'downloading' || status.value === 'installing')
@@ -572,14 +576,6 @@ onMounted(() => {
       .catch((err) => {
         console.error('获取窗口材质失败:', err)
       })
-  }
-
-  // 监听窗口材质更新
-  if (window.ztools?.onUpdateWindowMaterial) {
-    window.ztools.onUpdateWindowMaterial((material) => {
-      document.documentElement.setAttribute('data-material', material)
-      applyAcrylicOverlay()
-    })
   }
 
   // 监听亚克力透明度更新

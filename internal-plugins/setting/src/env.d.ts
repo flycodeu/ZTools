@@ -3,6 +3,8 @@
 
 import type { SearchWallpaperConfig } from '@shared/searchWallpaper'
 import type { ForkUpdateAnalysis, UpdatePreferences } from '@shared/updateSource'
+import type { MacWindowBackground } from '@shared/macWindowBackground'
+import type { MarketInstallRecord } from '@shared/marketInstallHistory'
 import type {
   AiProviderInput,
   AiProviderMutationResult,
@@ -34,6 +36,7 @@ declare global {
     ztools: {
       // 获取拖放文件的路径（Electron webUtils）
       getPathForFile: (file: File) => string
+      onThemeChange: (callback: (theme: { windowMaterial: 'acrylic' | 'none' }) => void) => void
       hideMainWindow: (isRestorePreWindow?: boolean) => boolean | Promise<boolean>
 
       internal: {
@@ -136,6 +139,7 @@ declare global {
         openApp: (appPath: string) => Promise<void>
 
         // 插件市场
+        getMarketInstallHistory: () => Promise<MarketInstallRecord[]>
         fetchPluginMarket: () => Promise<{
           success: boolean
           data?: any
@@ -373,13 +377,16 @@ declare global {
 
         // 窗口和设置
         setWindowOpacity: (opacity: number) => Promise<void>
+        updateMacWindowBackground: (
+          mode: keyof MacWindowBackground,
+          color: string | null,
+          preview: boolean
+        ) => Promise<void>
         setWindowDefaultHeight: (height: number) => Promise<void>
         setCompactMainWindowHeader: (
           enabled: boolean
         ) => Promise<{ success: boolean; error?: string }>
-        setWindowMaterial: (material: 'mica' | 'acrylic' | 'none') => Promise<{ success: boolean }>
-        getWindowMaterial: () => Promise<'mica' | 'acrylic' | 'none'>
-        onUpdateWindowMaterial: (callback: (material: 'mica' | 'acrylic' | 'none') => void) => void
+        getWindowMaterial: () => Promise<'acrylic' | 'none'>
         updateAcrylicOpacity: (lightOpacity: number, darkOpacity: number) => Promise<void>
         updateSearchWallpaper: (
           wallpaper: SearchWallpaperConfig | null
@@ -892,6 +899,7 @@ declare global {
         onSyncStatusChanged?: (
           callback: (payload: {
             state?: string
+            marketInstallHistoryChanged?: boolean
             retryStatus?: any
             lastSyncTime?: number
             lastError?: string
@@ -980,6 +988,7 @@ declare global {
           ) => Promise<{ success: boolean; data?: any; error?: string }>
           // 翻译引擎（内置 Bergamot）状态与总开关
           getTranslationStatus: () => Promise<{
+            enabled: boolean
             status: 'idle' | 'downloading' | 'initializing' | 'ready' | 'error'
             error?: string
           }>
@@ -1028,6 +1037,7 @@ declare global {
         // 超级面板翻译
         updateSuperPanelTranslate: (enabled: boolean) => Promise<{ success: boolean }>
         getTranslationStatus: () => Promise<{
+          enabled: boolean
           status: 'idle' | 'downloading' | 'initializing' | 'ready' | 'error'
           error?: string
         }>

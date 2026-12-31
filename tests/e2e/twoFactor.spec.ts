@@ -35,10 +35,15 @@ async function run(app: ElectronApplication, script: string): Promise<unknown> {
  * 启动源码应用并通过主窗口搜索打开 2FA 插件。
  * @param root 测试数据目录，重启后沿用。
  * @param backup 模拟系统文件选择器返回的备份路径。
+ * @param recreate 是否在启动插件前回收并重建主窗口。
  * @returns 已打开 2FA 的应用实例。
  * @throws {Error} 插件未能正常打开。
  */
-async function openPlugin(root: string, backup: string): Promise<ElectronApplication> {
+async function openPlugin(
+  root: string,
+  backup: string,
+  recreate = false
+): Promise<ElectronApplication> {
   // 同时隔离现有数据和迁移来源。
   const app = await electron.launch({
     args: [projectRoot],
@@ -54,14 +59,26 @@ async function openPlugin(root: string, backup: string): Promise<ElectronApplica
     }
   })
   try {
-    // 只替换原生文件选择器，保留主进程的实际加密和磁盘读写。
-    await app.evaluate(({ dialog }, filePath) => {
-      dialog.showSaveDialog = async () => ({ canceled: false, filePath })
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [filePath] })
+    // 只有对话框绑定到正确的活动窗口才返回备份路径。
+    await app.evaluate(({ BrowserWindow, dialog }, filePath) => {
+      dialog.showSaveDialog = async (owner) => {
+        if (!(owner instanceof BrowserWindow) || owner.isDestroyed()) {
+          throw new Error('导出未使用重建后的主窗口')
+        }
+        return { canceled: false, filePath }
+      }
+      dialog.showOpenDialog = async (owner) => {
+        if (
+          !(owner instanceof BrowserWindow) ||
+          !owner.webContents.getURL().includes('detached-titlebar.html')
+        ) {
+          throw new Error('导入未使用分离窗口')
+        }
+        return { canceled: false, filePaths: [filePath] }
+      }
     }, backup)
-    const page = await app.firstWindow()
-    const search = page.locator('.search-input')
-    await expect(search).toBeVisible()
+    let page = await app.firstWindow()
+    await expect(page.locator('.search-input')).toBeVisible()
     // 等待首次唤醒完成，避免窗口显示时清空提前输入的查询。
     await expect
       .poll(() =>
@@ -70,6 +87,25 @@ async function openPlugin(root: string, backup: string): Promise<ElectronApplica
         )
       )
       .toBe(true)
+    if (recreate) {
+      // 销毁原宿主，确保导出对话框没有持有启动时的窗口引用。
+      const url = page.url()
+      await page.evaluate(async () => {
+        const settings = await window.ztools.dbGet('settings-general')
+        await window.ztools.dbPut('settings-general', {
+          ...settings,
+          mainWindowSleepEnabled: true,
+          mainWindowSleepSeconds: 1
+        })
+        await window.ztools.hideWindow()
+      })
+      await expect.poll(() => page.isClosed()).toBe(true)
+      await app.evaluate(({ app }) => app.emit('second-instance', {}, [], '', {}))
+      await expect.poll(() => app.windows().some((p) => p.url() === url)).toBe(true)
+      page = app.windows().find((p) => p.url() === url)!
+      await expect(page.locator('.search-input')).toBeFocused()
+    }
+    const search = page.locator('.search-input')
     await search.fill('2FA')
     await expect(page.locator('.app-item.selected, .list-item.selected').first()).toContainText(
       /2FA/i
@@ -184,7 +220,7 @@ test('2FA 分组、账号持久化和加密备份恢复', async ({ browserName: 
     // 冷启动后从同一隔离目录读取，排除只保存在内存的情况。
     await app.close()
     app = undefined
-    app = await openPlugin(root, backup)
+    app = await openPlugin(root, backup, true)
     expect(await run(app, `return Boolean($('${customGroup}'))`)).toBe(true)
     await run(app, `$('${chatGPT}').click()`)
     await expectAccount(app)
@@ -215,6 +251,14 @@ test('2FA 分组、账号持久化和加密备份恢复', async ({ browserName: 
         expect(bytes.includes(value)).toBe(false)
       }
     }
+
+    // 分离后仍可读取账号，后续导入应使用独立窗口。
+    const host = app.windows().find((page) => page.url().endsWith('/renderer/index.html'))!
+    expect(await host.evaluate(() => window.ztools.detachPlugin())).toMatchObject({ success: true })
+    await expect
+      .poll(() => app!.windows().some((page) => page.url().includes('detached-titlebar.html')))
+      .toBe(true)
+    await expectAccount(app)
 
     // 从全部账号确认删除，再通过加密备份恢复原分组。
     await run(app, "$('.account .delete').click()")

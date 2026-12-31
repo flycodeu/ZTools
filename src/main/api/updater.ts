@@ -1,3 +1,4 @@
+import { MainWindowClient, type MainWindowSource } from '../common/mainWindowClient'
 import { app, BrowserWindow, dialog, ipcMain, screen, shell, type WebContents } from 'electron'
 import { is } from '@electron-toolkit/utils'
 import { getPreloadPath, getRendererPath } from '../utils/appBundlePath'
@@ -5,7 +6,10 @@ import createPlatformUpdater from '@platform-updater'
 import type { PlatformUpdateInfo, PlatformUpdaterService } from './platformUpdater/types'
 import databaseAPI from './shared/database.js'
 import windowManager from '../managers/windowManager'
-import { applyWindowMaterial, getDefaultWindowMaterial } from '../utils/windowUtils.js'
+import {
+  getWindowsHostWindowOptions,
+  initializeWindowsHostWindowMaterial
+} from '../utils/windowMaterial'
 import {
   compareSemverVersions,
   FORK_GITHUB_LATEST_RELEASE_URL,
@@ -24,8 +28,7 @@ import { checkForkAndOfficialUpdates, type CombinedUpdateCheckResult } from './f
 
 const AUTO_CHECK_INTERVAL_MS = 30 * 60 * 1000
 
-export class UpdaterAPI {
-  private mainWindow: BrowserWindow | null = null
+export class UpdaterAPI extends MainWindowClient {
   private availableUpdateInfo: PlatformUpdateInfo | null = null
   private downloadedUpdateInfo: PlatformUpdateInfo | null = null
   private updateWindow: BrowserWindow | null = null
@@ -39,10 +42,10 @@ export class UpdaterAPI {
 
   /**
    * 初始化平台更新服务并注册更新窗口使用的 IPC。
-   * @param mainWindow 接收更新状态事件的主窗口。
+   * @param mainWindow 主窗口实例或当前宿主提供器。
    * @returns 无返回值。
    */
-  public init(mainWindow: BrowserWindow): void {
+  public init(mainWindow: MainWindowSource): void {
     this.mainWindow = mainWindow
     this.platformUpdater = createPlatformUpdater({
       onDownloadStart: (info) => this.sendUpdateEvent('update-download-start', info),
@@ -604,16 +607,6 @@ export class UpdaterAPI {
     return { success: true }
   }
 
-  private applyMaterialToUpdateWindow(win: BrowserWindow): void {
-    try {
-      const settings = databaseAPI.dbGet('settings-general')
-      const material = settings?.windowMaterial || getDefaultWindowMaterial()
-      applyWindowMaterial(win, material)
-    } catch (error) {
-      console.error('[Updater] 应用窗口材质失败:', error)
-    }
-  }
-
   /**
    * 使用系统默认浏览器打开更新日志中的 HTTP(S) 链接。
    * @param url 更新日志请求打开的链接。
@@ -690,10 +683,11 @@ export class UpdaterAPI {
       windowConfig.transparent = true
       windowConfig.vibrancy = 'fullscreen-ui'
     } else if (process.platform === 'win32') {
-      windowConfig.backgroundColor = '#00000000'
+      Object.assign(windowConfig, getWindowsHostWindowOptions())
     }
 
     this.updateWindow = new BrowserWindow(windowConfig)
+    initializeWindowsHostWindowMaterial(this.updateWindow)
     this.registerExternalLinkInterceptor(this.updateWindow.webContents)
     if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
       void this.updateWindow.loadURL(`${process.env['ELECTRON_RENDERER_URL']}/updater.html`)
@@ -701,7 +695,6 @@ export class UpdaterAPI {
       void this.updateWindow.loadFile(getRendererPath('updater.html'))
     }
 
-    if (process.platform === 'win32') this.applyMaterialToUpdateWindow(this.updateWindow)
     this.updateWindow.once('ready-to-show', () => this.updateWindow?.show())
     this.updateWindow.on('closed', () => {
       this.updateWindow = null

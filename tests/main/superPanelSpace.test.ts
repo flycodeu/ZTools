@@ -36,6 +36,11 @@ vi.mock('electron', () => ({
   }
 }))
 vi.mock('../../src/main/utils/macPanelSpace', () => ({ prepareMacPanelForShow: mocks.prepare }))
+vi.mock('../../src/main/utils/windowMaterial', () => ({
+  getWindowsHostWindowOptions: vi.fn(() => ({})),
+  initializeWindowsHostWindowMaterial: vi.fn(),
+  MACOS_HOST_WINDOW_OPTIONS: {}
+}))
 vi.mock('../../src/main/utils/appBundlePath', () => ({
   getPreloadPath: () => '/tmp/preload.js',
   getRendererPath: () => '/tmp/super-panel.html'

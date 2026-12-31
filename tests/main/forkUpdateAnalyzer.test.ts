@@ -76,7 +76,7 @@ describe('forkUpdateAnalyzer 与多源选择', () => {
     expect(getDefaultUpdateSourceID(sources, 'official')).toBe(1)
   })
 
-  it('本地 0.0.1 且基线 a4d0459 已包含官方 v3.2.0 时不应误报官方新版本', () => {
+  it('本地独立版本号不应触发已合入的官方版本提醒', () => {
     const impact = evaluateMergeImpact({
       currentVersion: '0.0.1',
       officialVersion: '3.2.0',
@@ -126,6 +126,28 @@ describe('forkUpdateAnalyzer 与多源选择', () => {
     expect(impact.canDirectMerge).toBe(true)
     expect(impact.forkOnlyIsolatedChanges).toBe(true)
     expect(impact.overlapFiles).toEqual([])
+  })
+
+  it('缺失或截断的文件清单不能判定为可直接合并', () => {
+    const input = {
+      currentVersion: '0.0.6',
+      officialVersion: '5.0.0',
+      forkCommitsAhead: 8,
+      upstreamCommitsAhead: 196,
+      upstreamCommitsBehind: 0,
+      forkChangedFiles: ['internal-plugins/two-factor/public/plugin.json'],
+      upstreamChangedFiles: Array.from({ length: 300 }, (_, i) => `docs/${i}.md`),
+      compareSucceeded: true
+    }
+    expect(evaluateMergeImpact(input)).toMatchObject({ level: 'unknown', canDirectMerge: false })
+    expect(
+      evaluateMergeImpact({
+        ...input,
+        forkChangedFiles: [],
+        upstreamChangedFiles: ['README.md'],
+        fileListsMissing: true
+      })
+    ).toMatchObject({ level: 'unknown', canDirectMerge: false })
   })
 
   it('存在重叠修改文件或 Electron 主版本升级时应判定影响较大（high）', () => {

@@ -1,3 +1,5 @@
+import { HiddenWindowSleep } from '../common/hiddenWindowSleep'
+import { MainWindowClient, type MainWindowSource } from '../common/mainWindowClient'
 import { BrowserWindow, ipcMain, screen } from 'electron'
 import { getPreloadPath, getRendererPath } from '../utils/appBundlePath'
 import { is } from '@electron-toolkit/utils'
@@ -13,7 +15,10 @@ import dndManager from './dndManager.js'
 import pluginsAPI from '../api/renderer/plugins.js'
 import windowManager from '../managers/windowManager.js'
 import clipboardManager, { type LastCopiedContent } from '../managers/clipboardManager.js'
-import { applyWindowMaterial, getDefaultWindowMaterial } from '../utils/windowUtils.js'
+import {
+  getWindowsHostWindowOptions,
+  initializeWindowsHostWindowMaterial
+} from '../utils/windowMaterial'
 import providerManager from './provider/providerManager.js'
 import { filterSuperPanelPinnedCommands } from './superPanelPinnedCommands.js'
 import { decodeFileUrlToPath } from '../utils/common'
@@ -54,9 +59,10 @@ interface SuperPanelConfig {
  * 超级面板管理器
  * 负责鼠标监听、模拟复制与面板窗口，直接调用主进程指令服务。
  */
-class SuperPanelManager {
+class SuperPanelManager extends MainWindowClient {
   private superPanelWindow: BrowserWindow | null = null
-  private mainWindow: BrowserWindow | null = null
+  private readonly sleep = new HiddenWindowSleep(() => this.destroyHiddenPanel())
+  private pendingMouseTrigger: number | null = null
   private windowReady = false
   private isPreparingMacSpace = false
   private pendingMessages: Array<{ channel: string; data: any }> = []
@@ -77,10 +83,10 @@ class SuperPanelManager {
 
   /**
    * 初始化超级面板管理器。
-   * @param mainWindow 主窗口实例。
+   * @param mainWindow 主窗口实例或当前宿主提供器。
    * @returns 无返回值。
    */
-  init(mainWindow: BrowserWindow): void {
+  init(mainWindow: MainWindowSource): void {
     this.mainWindow = mainWindow
     this.setupIPC()
     this.loadConfig()
@@ -303,6 +309,7 @@ class SuperPanelManager {
       const triggerId = ++this.panelRequestId
       // 捕获与查询期间仍保留可见结果的快照，点击始终使用所见内容。
       this.discardPendingMessages()
+      this.pendingMouseTrigger = triggerId
       this.onMouseTriggerAsync(cursorPoint, triggerId)
 
       return { shouldBlock: true }
@@ -371,6 +378,12 @@ class SuperPanelManager {
       }
     } catch (error) {
       console.error('[SuperPanel] 超级面板触发失败:', error)
+    } finally {
+      // 选区捕获期间可能达到回收期限，最新一次触发结束后再检查可见状态。
+      if (this.pendingMouseTrigger === triggerId) {
+        this.pendingMouseTrigger = null
+        this.sleep.refresh()
+      }
     }
   }
 
@@ -415,13 +428,12 @@ class SuperPanelManager {
     if (process.platform === 'darwin') {
       windowConfig.transparent = true
       windowConfig.vibrancy = 'fullscreen-ui'
-    }
-    // Windows 系统配置（不设置 transparent，让 setBackgroundMaterial 生效）
-    else if (process.platform === 'win32') {
-      windowConfig.backgroundColor = '#00000000'
+    } else if (process.platform === 'win32') {
+      Object.assign(windowConfig, getWindowsHostWindowOptions())
     }
 
     const win = new BrowserWindow(windowConfig)
+    initializeWindowsHostWindowMaterial(win)
     registerCommandHost(win.webContents)
     win.webContents.on('did-start-loading', () => {
       // 重载页面丢失展示身份时，同步回收面板独立所有者下的快照。
@@ -437,11 +449,6 @@ class SuperPanelManager {
       })
     }
 
-    // 同步窗口材质（Windows）
-    if (process.platform === 'win32') {
-      this.applyMaterialToWindow(win)
-    }
-
     // 加载超级面板页面（使用独立的 HTML 入口）
     if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
       win.loadURL(`${process.env['ELECTRON_RENDERER_URL']}/super-panel.html`)
@@ -454,6 +461,14 @@ class SuperPanelManager {
       this.showPanelWindow(win)
     })
 
+    // 只跟踪真正的显示与隐藏，忽略 macOS 迁移 Space 时的临时切换。
+    win.on('hide', () => {
+      if (!this.isPreparingMacSpace) this.sleep.hide()
+    })
+    win.on('show', () => {
+      if (!this.isPreparingMacSpace) this.sleep.reset()
+    })
+
     // 失去焦点时关闭
     win.on('blur', () => {
       // 透明迁移中的临时显示不会参与正常的失焦关闭。
@@ -463,9 +478,18 @@ class SuperPanelManager {
 
     // 窗口关闭时清理引用
     win.on('closed', () => {
+      this.sleep.reset()
       this.superPanelWindow = null
       this.windowReady = false
       this.clearSearchSnapshots()
+      // 窗口已销毁，释放可能包含大图或文件列表的上一次选区。
+      this.panelContext = {
+        searchQuery: '',
+        pastedImage: null,
+        pastedFiles: null,
+        pastedText: null
+      }
+      this.currentWindowInfo = null
     })
 
     return win
@@ -544,36 +568,33 @@ class SuperPanelManager {
   }
 
   /**
-   * 从数据库读取材质设置并应用到指定窗口
-   */
-  private applyMaterialToWindow(win: BrowserWindow): void {
-    try {
-      const settings = databaseAPI.dbGet('settings-general')
-      const material = settings?.windowMaterial || getDefaultWindowMaterial()
-      applyWindowMaterial(win, material)
-      // 通知超级面板渲染进程更新样式
-      win.webContents.send('update-window-material', material)
-    } catch (error) {
-      console.error('[SuperPanel] 应用窗口材质失败:', error)
-    }
-  }
-
-  /**
-   * 更新超级面板窗口材质（由 windowManager 广播时调用）
-   */
-  updateWindowMaterial(material: 'mica' | 'acrylic' | 'none'): void {
-    if (!this.superPanelWindow || this.superPanelWindow.isDestroyed()) return
-    applyWindowMaterial(this.superPanelWindow, material)
-    this.superPanelWindow.webContents.send('update-window-material', material)
-  }
-
-  /**
    * 向超级面板窗口广播消息（公共方法，供外部模块调用）
    */
   broadcastToSuperPanel(channel: string, data: any): void {
     if (this.superPanelWindow && !this.superPanelWindow.isDestroyed()) {
       this.superPanelWindow.webContents.send(channel, data)
     }
+  }
+
+  /**
+   * 面板隐藏期间修改通用设置时，沿用原隐藏时间调整倒计时。
+   * @returns 无返回值。
+   */
+  refreshSleepSettings(): void {
+    this.sleep.refresh()
+  }
+
+  /**
+   * 回收持续隐藏的面板，保留鼠标监听供下一次触发重建窗口。
+   * @returns 无返回值。
+   */
+  private destroyHiddenPanel(): void {
+    const panel = this.superPanelWindow
+    // 正在处理的鼠标触发仍需使用该窗口交付选区，等待捕获完成再决定。
+    if (!panel || panel.isDestroyed() || panel.isVisible() || this.pendingMouseTrigger !== null) {
+      return
+    }
+    panel.destroy()
   }
 
   /**

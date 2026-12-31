@@ -82,6 +82,7 @@ export interface EvaluateMergeImpactInput {
   upstreamChangedFiles: string[]
   packageChanges?: PackageDiffFlags
   compareSucceeded: boolean
+  fileListsMissing?: boolean
 }
 
 export interface CombinedUpdateCheckResult {
@@ -490,6 +491,29 @@ export function evaluateMergeImpact(
     }
   }
 
+  // Compare 只返回前 300 个文件。保留已发现的冲突，避免把截断结果当作零交集。
+  if (
+    input.fileListsMissing ||
+    input.forkChangedFiles.length >= 300 ||
+    input.upstreamChangedFiles.length >= 300
+  ) {
+    return {
+      hasNewerThanBase: true,
+      level: 'unknown',
+      canDirectMerge: false,
+      summary: '变更文件清单不完整，请用 Git 核对合并冲突。',
+      reasons: [input.fileListsMissing ? '未取得两端的文件清单' : '文件数达到 GitHub 对比接口上限'],
+      upstreamCommitsAhead: input.upstreamCommitsAhead,
+      upstreamCommitsBehind: input.upstreamCommitsBehind,
+      forkCommitsAhead: input.forkCommitsAhead,
+      forkChangedFiles: input.forkChangedFiles,
+      upstreamChangedFiles: input.upstreamChangedFiles,
+      overlapFiles,
+      forkOnlyIsolatedChanges: false,
+      upstreamCoreOrDependencyChanged
+    }
+  }
+
   if (
     upstreamCoreOrDependencyChanged ||
     (!forkOnlyIsolatedChanges && input.upstreamChangedFiles.length > 25)
@@ -699,7 +723,9 @@ export async function checkForkAndOfficialUpdates(
     forkChangedFiles,
     upstreamChangedFiles,
     packageChanges,
-    compareSucceeded: Boolean(upstreamCompare && typeof upstreamCompare.status === 'string')
+    compareSucceeded: Boolean(upstreamCompare && typeof upstreamCompare.status === 'string'),
+    fileListsMissing:
+      !Array.isArray(forkComparePayload?.files) || !Array.isArray(upstreamCompare?.files)
   })
 
   const myHasUpdate = Boolean(

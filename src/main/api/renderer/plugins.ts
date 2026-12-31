@@ -8,6 +8,13 @@ import { normalizeIconPath } from '../../common/iconUtils'
 import { isBundledInternalPlugin } from '../../core/internalPlugins'
 import lmdbInstance from '../../core/lmdb/lmdbInstance'
 import providerManager from '../../core/provider/providerManager'
+import { invalidatePluginManifest } from '../../core/pluginManifestCache'
+import {
+  deleteMarketInstallRecords,
+  getMarketInstallHistory,
+  saveFirstMarketInstall
+} from '../../core/storage/marketInstallHistory'
+import { storageManager } from '../../core/storage/storageManager'
 import windowManager from '../../managers/windowManager'
 import { pluginFeatureAPI } from '../plugin/feature'
 import databaseAPI from '../shared/database'
@@ -25,9 +32,14 @@ import {
   removePluginNameFromSettingList
 } from '../../../shared/pluginSettings'
 import { comparePluginVersions } from '../../../shared/pluginVersion'
+import type {
+  DeleteMarketInstallHistoryResult,
+  MergeLocalMarketInstallResult
+} from '../../../shared/marketInstallHistory'
 
 // 插件目录
 const DISABLED_PLUGINS_KEY = 'disabled-plugins'
+const MARKET_HISTORY_LOOKUP_BATCH_SIZE = 4
 const PLUGIN_NAME_SETTING_KEYS = [
   'out-kill-plugin',
   'auto-detach-plugin',
@@ -75,10 +87,14 @@ export class PluginsAPI extends MainWindowClient {
   public init(mainWindow: MainWindowSource, pluginManager: PluginManager): void {
     this.mainWindow = mainWindow
     this.pluginManager = pluginManager
-    const host = this
+    /**
+     * 在依赖实际需要窗口时解析当前宿主。
+     * @returns 当前窗口实例，休眠时为 null。
+     */
+    const getMainWindow = (): Electron.BrowserWindow | null => this.mainWindow
     this.devProjects = new PluginDevProjectsAPI({
       get mainWindow() {
-        return host.mainWindow
+        return getMainWindow()
       },
       get pluginManager() {
         return pluginManager
@@ -93,7 +109,7 @@ export class PluginsAPI extends MainWindowClient {
     this.market = new PluginMarketAPI()
     this.installer = new PluginInstallerAPI({
       get mainWindow() {
-        return host.mainWindow
+        return getMainWindow()
       },
       get pluginManager() {
         return pluginManager
@@ -306,6 +322,141 @@ export class PluginsAPI extends MainWindowClient {
     const allPlugins = await this.getAllPlugins()
     // 过滤掉所有内置插件（system、setting 等）
     return allPlugins.filter((plugin: any) => !isBundledInternalPlugin(plugin.name))
+  }
+
+  /**
+   * 从当前账号删除所选的未安装插件记录。
+   * @param username 操作发起时设置页显示的账号。
+   * @param names 要删除记录的插件名称。
+   * @returns 已删除、仍安装和失败的数量。
+   */
+  public deleteMarketInstallHistory(
+    username: string,
+    names: string[]
+  ): DeleteMarketInstallHistoryResult {
+    const result = { removed: 0, installed: 0, failed: 0 }
+    if (!username || storageManager.getCurrentAccountUid() !== username) {
+      return { ...result, error: '账号已变化，请确认登录后重试' }
+    }
+    if (!Array.isArray(names) || names.some((name) => typeof name !== 'string' || !name.trim())) {
+      return { ...result, error: '请选择有效的插件记录' }
+    }
+
+    // 同步核对本机注册表并写入账号库，避免界面过期时删除已安装项。
+    const account = storageManager.getAccountDb()
+    const installed = new Set(
+      this.readInstalledPlugins()
+        .filter((plugin) => plugin?.path && !plugin.isDevelopment)
+        .map((plugin) => plugin.name)
+    )
+    for (const name of new Set(names)) {
+      if (installed.has(name)) {
+        result.installed++
+        continue
+      }
+      try {
+        if (deleteMarketInstallRecords(account, name)) result.removed++
+      } catch (error) {
+        console.warn('[Plugins] 删除安装记录失败:', name, error)
+        result.failed++
+      }
+    }
+    return result
+  }
+
+  /**
+   * 将当前设备上缺少账号记录的兼容市场插件合并到账号历史。
+   * @param username 点击操作时设置页显示的账号。
+   * @returns 新增数量、失败数量和任务中止原因。
+   */
+  public async mergeLocalMarketInstallHistory(
+    username: string
+  ): Promise<MergeLocalMarketInstallResult> {
+    // 本机注册表由账号共用，写入前绑定操作发起时的账号库。
+    const result: MergeLocalMarketInstallResult = { added: 0, failed: 0 }
+    if (!username || storageManager.getCurrentAccountUid() !== username) {
+      return { ...result, error: '账号已变化，请确认登录后重试' }
+    }
+    const account = storageManager.getAccountDb()
+    const existingNames = new Set(getMarketInstallHistory(account).map((record) => record.name))
+    const candidates = this.readInstalledPlugins().filter(
+      (plugin) =>
+        typeof plugin?.name === 'string' &&
+        plugin.name.trim() &&
+        plugin.path &&
+        !plugin.isDevelopment &&
+        !isBundledInternalPlugin(plugin.name) &&
+        !isDevelopmentPluginName(plugin.name) &&
+        plugin.installedFrom !== 'npm' &&
+        plugin.installedFrom !== 'local' &&
+        !existingNames.has(plugin.name)
+    )
+
+    for (let index = 0; index < candidates.length; index += MARKET_HISTORY_LOOKUP_BATCH_SIZE) {
+      // 聚合首页可能缺少该条目，逐个插件按本机平台校验，分批限制并发。
+      const batch = candidates.slice(index, index + MARKET_HISTORY_LOOKUP_BATCH_SIZE)
+      const matches = await Promise.allSettled(
+        batch.map((plugin) => this.market.fetchLatestPlugin(plugin.name))
+      )
+      if (storageManager.getAccountDb() !== account) {
+        return { ...result, error: '合并期间账号已切换' }
+      }
+
+      // 网络请求期间插件可能被卸载或替换，只写入仍对应原注册记录的插件。
+      const installed = new Map(this.readInstalledPlugins().map((plugin) => [plugin.name, plugin]))
+      for (const [batchIndex, match] of matches.entries()) {
+        const candidate = batch[batchIndex]
+        const local = installed.get(candidate.name)
+        if (
+          !local ||
+          local.path !== candidate.path ||
+          local.installedAt !== candidate.installedAt ||
+          local.installedFrom !== candidate.installedFrom ||
+          local.isDevelopment
+        ) {
+          continue
+        }
+        if (match.status === 'rejected') {
+          result.failed++
+          continue
+        }
+        const market = match.value.plugin
+        if (!match.value.available) continue
+        if (!market || market.name !== local.name) {
+          result.failed++
+          continue
+        }
+        const platform = Array.isArray(market.platform)
+          ? market.platform.filter((value): value is string => typeof value === 'string')
+          : typeof market.platform === 'string'
+            ? [market.platform]
+            : undefined
+        if (platform?.length && !platform.includes(process.platform)) continue
+
+        // 本机注册时间缺失时记录合并时间，界面仅展示来源。
+        const installedAt =
+          typeof local.installedAt === 'string' && Number.isFinite(Date.parse(local.installedAt))
+            ? new Date(local.installedAt).toISOString()
+            : undefined
+        try {
+          const added = saveFirstMarketInstall(account, {
+            name: local.name,
+            title: market.title || local.title || local.name,
+            logo: market.logo,
+            installedAt: installedAt ?? new Date().toISOString(),
+            installedOn: process.platform,
+            platform,
+            source: 'local-merge',
+            ...(installedAt ? {} : { localInstallTimeUnknown: true })
+          })
+          if (added) result.added++
+        } catch (error) {
+          console.warn('[Plugins] 合并本机插件记录失败:', local.name, error)
+          result.failed++
+        }
+      }
+    }
+    return result
   }
 
   /**
@@ -611,9 +762,14 @@ export class PluginsAPI extends MainWindowClient {
    * 覆盖写入插件注册表。
    * @param plugins 完整插件记录列表
    * @returns 无返回值
+   * @throws 注册表写入失败时抛出，让安装流程回滚。
    */
   private writeInstalledPlugins(plugins: any[]): void {
-    databaseAPI.dbPut('plugins', plugins)
+    // 让调用方在注册表写入失败时保留或恢复原插件版本。
+    const result = databaseAPI.dbPut('plugins', plugins)
+    if (result?.error === true || result?.ok === false) {
+      throw new Error(result.message || '写入插件注册表失败')
+    }
   }
 
   /**
@@ -839,6 +995,7 @@ export class PluginsAPI extends MainWindowClient {
 
       plugins.splice(pluginIndex, 1)
       databaseAPI.dbPut('plugins', plugins)
+      invalidatePluginManifest(pluginPath)
 
       this.devProjects.removePluginUsageData(pluginInfo.name)
 

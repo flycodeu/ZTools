@@ -1,23 +1,27 @@
-import { app, BrowserWindow, ipcMain, Menu, WebContentsView } from 'electron'
+import { app, BrowserWindow, ipcMain, nativeTheme, screen, WebContentsView } from 'electron'
 import { fileURLToPath, pathToFileURL } from 'url'
-import { v4 as uuidv4 } from 'uuid'
+import { randomUUID } from 'node:crypto'
 import databaseAPI from '../api/shared/database'
 import { WindowManager as NativeWindowManager } from './native/index.js'
 import { isWindows11 } from '../utils/windowUtils'
 import {
   getHostWindowMaterial,
   getWindowsHostWindowOptions,
-  initializeWindowsHostWindowMaterial
+  initializeWindowsHostWindowMaterial,
+  MACOS_HOST_WINDOW_OPTIONS
 } from '../utils/windowMaterial'
 import { getCurrentPluginThemeState } from './pluginTheme'
 import { GLOBAL_SCROLLBAR_CSS } from './globalStyles.js'
 import devToolsShortcut, { getDevToolsMode } from '../utils/devToolsShortcut'
 import { WINDOW_WIDTH } from '../common/constants'
-import { registerExternalLinkInterceptor } from '../managers/pluginManager'
+import { registerExternalLinkInterceptor } from './pluginExternalLinks'
 import pluginWindowManager from './pluginWindowManager'
 import { getDetachedWindowSizeKey } from '../../shared/pluginRuntimeNamespace'
 import { getPreloadPath, getRendererPath } from '../utils/appBundlePath'
+import { installWindowHoverReset } from '../utils/windowHover'
 import type { AiRequestStatus } from '../../shared/aiRequestStatus'
+import type { GlassContextMenuItem } from '@shared/contextMenu'
+import floatingOverlayWindowManager from './floatingOverlayWindowManager'
 import {
   STANDARD_DETACHED_WINDOW_TITLEBAR_HEIGHT,
   normalizeCompactMainWindowHeader,
@@ -29,6 +33,10 @@ const MIN_WINDOW_WIDTH = 400
 const MIN_WINDOW_HEIGHT = 300
 const MIN_VIEW_HEIGHT = MIN_WINDOW_HEIGHT - DETACHED_TITLEBAR_HEIGHT
 const MAC_TRAFFIC_LIGHT_X = 15
+// AppKit 对普通分离窗口的原生退场时长。
+const MAC_WINDOW_ORDER_OUT_MS = 250
+
+type DetachedFocusRequest = 'plugin' | 'focus-sub-input' | 'select-sub-input'
 
 /**
  * 分离窗口信息
@@ -44,6 +52,12 @@ interface DetachedWindowInfo {
     pluginPath: string
   ) => { success: boolean; error?: string }
   isAlwaysOnTop: boolean
+  waitingForFirstPaint: boolean
+  titlebarReady: boolean
+  pendingPluginLoadError?: string
+  pendingFocus?: DetachedFocusRequest
+  isClosing: boolean
+  closeTimer?: NodeJS.Timeout
   lastFocusTarget: 'titlebar' | 'plugin' // 记录最后一次焦点位置，用于窗口恢复
   savedFocusTarget: 'titlebar' | 'plugin' // 窗口失焦时快照的焦点状态
 }
@@ -62,9 +76,102 @@ export interface DetachedPluginUpgradeSnapshot {
 class DetachedWindowManager {
   private detachedWindowMap: Map<string, DetachedWindowInfo> = new Map()
   private resizeSaveTimers: Map<string, NodeJS.Timeout> = new Map()
+  private viewBoundsSyncTimers = new Map<string, { timer: NodeJS.Timeout; persist: boolean }>()
   private lastSavedSizeByPlugin: Map<string, { width: number; height: number }> = new Map()
   private suppressedSizePersistenceWindows = new Set<string>()
   private compactWindowHeader = false
+  private isQuitting = false
+
+  /**
+   * 在应用退出时放行 Electron 的窗口关闭流程。
+   * @returns 无返回值。
+   */
+  public prepareForQuit(): void {
+    this.isQuitting = true
+  }
+
+  /**
+   * 将插件页面挂到分离窗口正文，保留现有 WebContents 和页面状态。
+   * @param windowId 分离窗口标识。
+   * @returns 无返回值。
+   */
+  private attachPluginView(windowId: string): void {
+    const info = this.detachedWindowMap.get(windowId)
+    if (!info) return
+    const { window, view } = info
+    if (window.isDestroyed() || view.webContents.isDestroyed()) return
+
+    // Electron 挂载时会从旧宿主移除视图；重载标题栏时只需同步已挂载视图的边界。
+    if (!window.contentView.children.includes(view)) window.contentView.addChildView(view)
+    this.syncPluginViewBounds(windowId, false)
+  }
+
+  /**
+   * 在标题栏可接收 IPC 且窗口已进入显示流程后应用最新的焦点请求。
+   * @param info 接收焦点的分离窗口。
+   * @returns 无返回值。
+   */
+  private applyPendingFocus(info: DetachedWindowInfo): void {
+    const { window, view, pendingFocus } = info
+    if (
+      !pendingFocus ||
+      !info.titlebarReady ||
+      info.waitingForFirstPaint ||
+      info.isClosing ||
+      window.isDestroyed()
+    ) {
+      return
+    }
+
+    // 先记录目标，避免原生窗口的 focus 事件把已请求的标题栏焦点还给插件。
+    info.pendingFocus = undefined
+    const target = pendingFocus === 'plugin' ? 'plugin' : 'titlebar'
+    info.lastFocusTarget = target
+    info.savedFocusTarget = target
+    if (pendingFocus === 'plugin') {
+      if (!view.webContents.isDestroyed()) view.webContents.focus()
+    } else {
+      window.webContents.focus()
+      window.webContents.send(pendingFocus)
+    }
+  }
+
+  /**
+   * 在销毁渲染器前让 AppKit 隐藏分离窗口，保留原生退场所需的画面。
+   * @param info 分离窗口及其关闭状态。
+   * @returns 无返回值。
+   */
+  private installMacCloseAnimation(info: DetachedWindowInfo): void {
+    const { window } = info
+
+    /**
+     * 拦截首次关闭请求，让原生退场先完成。
+     * @param event Electron 的关闭事件。
+     * @returns 无返回值。
+     */
+    const hideBeforeClose = (event: Electron.Event): void => {
+      // 应用退出和已经隐藏的窗口可直接关闭，避免阻断 Electron 的退出流程。
+      if (this.isQuitting || (!info.isClosing && (!window.isVisible() || window.isMinimized()))) {
+        return
+      }
+
+      // 系统按钮和重复关闭请求共用同一次原生退场。
+      event.preventDefault()
+      if (info.isClosing) return
+      info.isClosing = true
+      info.closeTimer = setTimeout(() => {
+        info.closeTimer = undefined
+        // 窗口已隐藏，下一次 close 继续走 Electron 的正常资源清理。
+        if (window.isDestroyed()) return
+        window.removeListener('close', hideBeforeClose)
+        window.close()
+      }, MAC_WINDOW_ORDER_OUT_MS)
+      window.hide()
+    }
+
+    window.on('close', hideBeforeClose)
+    window.once('closed', () => clearTimeout(info.closeTimer))
+  }
 
   /**
    * 获取当前分离插件窗口的标题栏高度。
@@ -212,7 +319,65 @@ class DetachedWindowManager {
   }
 
   /**
-   * 创建承载指定插件视图的独立窗口，并初始化自定义标题栏状态。
+   * 依据窗口当前内容尺寸同步插件视图，并在尺寸落定后再校正一次。
+   *
+   * Linux 下窗口管理器触发的 resize 回调可能先于新尺寸生效，此时
+   * `getContentBounds()` 仍返回旧尺寸；若只依赖该次回调，插件视图会停留在旧大小，
+   * 最大化后就会出现正文只占窗口一角、其余区域空白的“显示不全”。
+   * 因此这里先按当前值同步，再延迟一次读取落定后的尺寸兜底。
+   * @param windowId 分离窗口标识。
+   * @param persistSettledSize 是否在尺寸落定后安排持久化。
+   * @returns 无返回值。
+   */
+  private syncPluginViewBounds(windowId: string, persistSettledSize = true): void {
+    const info = this.detachedWindowMap.get(windowId)
+    if (!info) return
+
+    const { window: win, view, pluginName } = info
+
+    /**
+     * 读取原生内容区并同步视图，必要时保存落定后的用户尺寸。
+     * @param persist 是否安排尺寸防抖保存。
+     * @returns 无返回值。
+     */
+    const applyBounds = (persist: boolean): void => {
+      if (win.isDestroyed() || view.webContents.isDestroyed()) return
+
+      const bounds = win.getContentBounds()
+      const titlebarHeight = this.getTitlebarHeight()
+      const viewHeight = Math.max(0, bounds.height - titlebarHeight)
+      view.setBounds({ x: 0, y: titlebarHeight, width: bounds.width, height: viewHeight })
+
+      // 最大化/最小化/全屏不是用户选定的正文尺寸，不得覆盖已保存的窗口尺寸。
+      if (
+        persist &&
+        viewHeight > 0 &&
+        !win.isMaximized() &&
+        !win.isMinimized() &&
+        !win.isFullScreen() &&
+        !this.suppressedSizePersistenceWindows.has(windowId)
+      ) {
+        this.schedulePersistWindowSize(windowId, pluginName, bounds.width, viewHeight)
+      }
+    }
+
+    // 立即同步保证拖动缩放时视图跟手。
+    applyBounds(false)
+
+    // 覆盖 Linux 下回调读到旧尺寸、且之后不再触发 resize 的情况。
+    const pending = this.viewBoundsSyncTimers.get(windowId)
+    if (pending) clearTimeout(pending.timer)
+    // 首次显示或挂载本身不保存尺寸，也不丢弃 resize 已安排的最终保存。
+    const persist = persistSettledSize || pending?.persist === true
+    const timer = setTimeout(() => {
+      this.viewBoundsSyncTimers.delete(windowId)
+      applyBounds(persist)
+    }, 120)
+    this.viewBoundsSyncTimers.set(windowId, { timer, persist })
+  }
+
+  /**
+   * 在鼠标所在显示器创建独立窗口，承载插件视图并初始化自定义标题栏。
    * @param pluginPath 插件物理路径
    * @param pluginName 插件运行时名称
    * @param pluginView 待迁移的插件 WebContentsView
@@ -240,7 +405,7 @@ class DetachedWindowManager {
     }
   ): BrowserWindow | null {
     try {
-      const windowId = uuidv4()
+      const windowId = randomUUID()
 
       // 新窗口直接使用持久化密度，避免标题栏首次显示后再跳变。
       const settings = databaseAPI.dbGet('settings-general')
@@ -251,10 +416,19 @@ class DetachedWindowManager {
       const isMac = process.platform === 'darwin'
       const isWindows = process.platform === 'win32'
 
+      // 以鼠标所在显示器的工作区为基准，超出工作区的尺寸从该屏的起点放置。
+      const { workArea } = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+      const height = options.height + titlebarHeight
+      const x = workArea.x + Math.max(0, Math.floor((workArea.width - options.width) / 2))
+      const y = workArea.y + Math.max(0, Math.floor((workArea.height - height) / 2))
+
       const windowConfig: Electron.BrowserWindowConstructorOptions = {
         width: options.width,
-        height: options.height + titlebarHeight,
+        height,
+        x,
+        y,
         title: options.title,
+        show: false, // 安装窗口事件后再显示。
         frame: false, // 两个平台都无边框
         titleBarStyle: isMac ? 'hiddenInset' : undefined, // macOS 保留交通灯按钮
         ...(isMac && {
@@ -274,10 +448,9 @@ class DetachedWindowManager {
         }
       }
 
-      // macOS 系统配置：设置透明度和毛玻璃效果（与主窗口一致）
+      // 分离窗口沿用主窗口的材质，同时保留独立标题栏和交通灯按钮。
       if (isMac) {
-        windowConfig.transparent = true
-        windowConfig.vibrancy = 'fullscreen-ui'
+        Object.assign(windowConfig, MACOS_HOST_WINDOW_OPTIONS)
       }
       // 分离后的窗口沿用主搜索窗口的原生 Accent 路径。
       else if (isWindows) {
@@ -293,8 +466,14 @@ class DetachedWindowManager {
           }
         }
       }
+      // Linux 没有系统窗口材质：给出与明暗主题一致的实色底，
+      // 否则透明正文会透出默认白底，暗色主题下白字看不清。
+      else {
+        windowConfig.backgroundColor = nativeTheme.shouldUseDarkColors ? '#303133' : '#f4f4f4'
+      }
 
       const win = new BrowserWindow(windowConfig)
+      installWindowHoverReset(win)
 
       if (isWindows) {
         initializeWindowsHostWindowMaterial(win)
@@ -309,15 +488,36 @@ class DetachedWindowManager {
         })
       }
 
+      // Linux 宿主底色要跟随系统明暗切换，否则切到另一主题后正文与底色不匹配。
+      if (!isMac && !isWindows) {
+        /**
+         * 按当前系统明暗主题刷新窗口实色底。
+         * @returns 无返回值。
+         */
+        const syncHostBackgroundColor = (): void => {
+          if (win.isDestroyed()) return
+          win.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#303133' : '#f4f4f4')
+        }
+        nativeTheme.on('updated', syncHostBackgroundColor)
+        win.on('closed', () => {
+          nativeTheme.removeListener('updated', syncHostBackgroundColor)
+        })
+      }
+
       // 窗口直接加载标题栏 HTML
       const titlebarUrl =
         process.env.NODE_ENV === 'development'
           ? 'http://localhost:5174/detached-titlebar.html'
           : pathToFileURL(getRendererPath('detached-titlebar.html')).href
 
-      win.loadURL(titlebarUrl)
-
-      // 标题栏加载完成后发送插件信息，并添加插件视图
+      win.webContents.on('did-start-navigation', ({ isSameDocument, isMainFrame }) => {
+        // 新文档的监听器尚未注册，暂存这期间的焦点请求。
+        if (isMainFrame && !isSameDocument) windowInfo.titlebarReady = false
+      })
+      /**
+       * 在标题栏首次加载或重载后恢复插件信息、正文布局和待派发消息。
+       * @returns 无返回值。
+       */
       win.webContents.on('did-finish-load', () => {
         console.log('[DetachedWindow] 标题栏加载完成，发送插件信息', {
           pluginName,
@@ -339,16 +539,7 @@ class DetachedWindowManager {
         // 注入全局滚动条样式到独立窗口的标题栏
         win.webContents.insertCSS(GLOBAL_SCROLLBAR_CSS)
 
-        // 添加插件视图（在标题栏下方）
-        const bounds = win.getContentBounds()
-        const currentTitlebarHeight = this.getTitlebarHeight()
-        pluginView.setBounds({
-          x: 0,
-          y: currentTitlebarHeight,
-          width: bounds.width,
-          height: bounds.height - currentTitlebarHeight
-        })
-        win.contentView.addChildView(pluginView)
+        if (!isMac) this.attachPluginView(windowId)
 
         // 页面随视图迁移，不会重新加载；通知它切换到分离宿主的实际材质。
         if (isWindows && !pluginView.webContents.isDestroyed()) {
@@ -358,45 +549,35 @@ class DetachedWindowManager {
           })
         }
 
-        // 如果需要自动聚焦子输入框，延迟聚焦搜索框（等待 DOM 渲染完成）
-        if (options.autoFocusSubInput === true) {
-          setTimeout(() => {
-            win.webContents.focus()
-            win.webContents.send('focus-sub-input')
-          }, 100) // 延迟 100ms，确保 Vue 组件已经渲染
-        } else {
-          // 插件视图聚焦：分离前焦点在插件上，分离后恢复插件焦点
-          setTimeout(() => {
-            if (!pluginView.webContents.isDestroyed()) {
-              pluginView.webContents.focus()
-            }
-          }, 100)
+        // 初始化消息先于焦点消息，插件的显式请求已覆盖初始默认目标。
+        windowInfo.titlebarReady = true
+        if (windowInfo.pendingPluginLoadError) {
+          win.webContents.send('show-plugin-error', windowInfo.pendingPluginLoadError)
+          windowInfo.pendingPluginLoadError = undefined
         }
+        this.applyPendingFocus(windowInfo)
       })
 
-      // 监听窗口大小变化
+      // 监听窗口大小变化：统一走 syncPluginViewBounds，兼容 Linux 上 resize 回调的先发行为。
       win.on('resize', () => {
-        if (!win.isDestroyed()) {
-          const newBounds = win.getContentBounds()
-          const currentTitlebarHeight = this.getTitlebarHeight()
-          // 只需要更新插件视图大小（标题栏由窗口自动处理）
-          pluginView.setBounds({
-            x: 0,
-            y: currentTitlebarHeight,
-            width: newBounds.width,
-            height: newBounds.height - currentTitlebarHeight
-          })
+        this.syncPluginViewBounds(windowId)
+      })
 
-          // 升级期间的 0 高度是临时状态，不得覆盖用户保存的窗口尺寸。
-          if (!this.suppressedSizePersistenceWindows.has(windowId)) {
-            this.schedulePersistWindowSize(
-              windowId,
-              pluginName,
-              newBounds.width,
-              newBounds.height - currentTitlebarHeight
-            )
-          }
-        }
+      // 最大化/还原/全屏切换在部分窗口管理器上不保证补发 resize，需主动同步。
+      win.on('maximize', () => {
+        this.syncPluginViewBounds(windowId)
+      })
+      win.on('unmaximize', () => {
+        this.syncPluginViewBounds(windowId)
+      })
+      win.on('restore', () => {
+        this.syncPluginViewBounds(windowId)
+      })
+      win.on('enter-full-screen', () => {
+        this.syncPluginViewBounds(windowId)
+      })
+      win.on('leave-full-screen', () => {
+        this.syncPluginViewBounds(windowId)
       })
 
       // 保存窗口信息
@@ -408,6 +589,10 @@ class DetachedWindowManager {
         pluginLogo: options.logo,
         toggleDevTools: options.toggleDevTools,
         isAlwaysOnTop: false,
+        waitingForFirstPaint: true,
+        titlebarReady: false,
+        pendingFocus: options.autoFocusSubInput ? 'focus-sub-input' : 'plugin',
+        isClosing: false,
         lastFocusTarget: options.autoFocusSubInput ? 'titlebar' : 'plugin',
         savedFocusTarget: options.autoFocusSubInput ? 'titlebar' : 'plugin'
       }
@@ -421,6 +606,11 @@ class DetachedWindowManager {
         if (timer) {
           clearTimeout(timer)
           this.resizeSaveTimers.delete(windowId)
+        }
+        const viewSyncTimer = this.viewBoundsSyncTimers.get(windowId)
+        if (viewSyncTimer) {
+          clearTimeout(viewSyncTimer.timer)
+          this.viewBoundsSyncTimers.delete(windowId)
         }
         // 关闭该插件通过 createBrowserWindow 创建的所有独立窗口
         pluginWindowManager.closeByPlugin(pluginPath)
@@ -436,8 +626,7 @@ class DetachedWindowManager {
       // 设置 IPC 通信（标题栏控制窗口）
       this.setupTitlebarIPC(windowId)
 
-      // 显示窗口
-      win.show()
+      if (isMac) this.installMacCloseAnimation(windowInfo)
 
       // 焦点跟踪：实时记录焦点在标题栏还是插件视图
       win.webContents.on('focus', () => {
@@ -480,15 +669,61 @@ class DetachedWindowManager {
       // 窗口从后台恢复时，用快照状态恢复焦点
       // （此时 webContents focus 事件已经把 lastFocusTarget 覆盖成 titlebar 了）
       win.on('focus', () => {
-        if (windowInfo.savedFocusTarget === 'plugin') {
+        if (!windowInfo.pendingFocus && windowInfo.savedFocusTarget === 'plugin') {
           if (!pluginView.webContents.isDestroyed()) {
             pluginView.webContents.focus()
           }
         }
       })
 
-      // 更新 Dock 图标显示状态
-      this.updateDockVisibility()
+      /**
+       * 显示分离窗口，校正首次显示的最小宽度并更新 Dock 图标。
+       * @returns 无返回值。
+       */
+      const showWindow = (): void => {
+        if (win.isDestroyed()) return
+        if (!win.isVisible()) {
+          win.show()
+          // Windows 跨屏创建无边框窗口时会扣掉拖拽边框，首次调整高度才补宽会使正文跳动。
+          if (isWindows) {
+            const bounds = win.getBounds()
+            if (bounds.width < WINDOW_WIDTH) win.setSize(WINDOW_WIDTH, bounds.height)
+          }
+          this.updateDockVisibility()
+        }
+        windowInfo.waitingForFirstPaint = false
+        this.applyPendingFocus(windowInfo)
+      }
+
+      // macOS 先挂载正文，再等待标题栏首帧。这样原生进场从一开始就能处理插件表面。
+      if (isMac) {
+        win.once('ready-to-show', showWindow)
+        this.attachPluginView(windowId)
+      } else if (!isWindows) {
+        /**
+         * 在 Linux 窗口首次映射后补读窗口管理器落定的正文尺寸。
+         * @returns 无返回值。
+         */
+        win.once('show', () => this.syncPluginViewBounds(windowId, false))
+      }
+      /**
+       * 标题栏加载失败时保留分离窗口的插件正文。
+       * @param error 标题栏导航失败原因。
+       * @returns 无返回值。
+       */
+      void win.loadURL(titlebarUrl).catch((error) => {
+        if (win.isDestroyed()) return
+        // 标题栏加载失败时，保留插件正文和系统窗口按钮可用。
+        console.error('[DetachedWindow] 加载分离窗口标题栏失败:', error)
+        if (isMac) {
+          windowInfo.pendingFocus = undefined
+          windowInfo.savedFocusTarget = 'plugin'
+          showWindow()
+        } else {
+          this.attachPluginView(windowId)
+        }
+      })
+      if (!isMac) showWindow()
 
       console.log(`[DetachedWindow] 创建分离窗口成功: ${pluginName}`)
       return win
@@ -499,7 +734,9 @@ class DetachedWindowManager {
   }
 
   /**
-   * 设置标题栏 IPC 通信
+   * 为指定的独立窗口注册标题栏 IPC 处理器。
+   * @param windowId 独立窗口 ID。
+   * @returns 无返回值。
    */
   private setupTitlebarIPC(windowId: string): void {
     const windowInfo = this.detachedWindowMap.get(windowId)
@@ -580,25 +817,24 @@ class DetachedWindowManager {
       }
     }
 
-    const handleShowPluginMenu = (_event: Electron.IpcMainEvent, menuItems: any[]): void => {
-      // 验证事件来自这个窗口
-      if (_event.sender.id !== win.webContents.id) return
+    /**
+     * 打开独立窗口对应的插件菜单，并把选择回传给标题栏。
+     * @param event 标题栏发出的 IPC 事件。
+     * @param menuItems 标题栏提供的菜单项。
+     * @returns 菜单选择或关闭后结束的 Promise。
+     */
+    const handleShowPluginMenu = async (
+      event: Electron.IpcMainEvent,
+      menuItems: GlassContextMenuItem[]
+    ): Promise<void> => {
+      // 每个窗口都监听此通道，只接受来自自身标题栏的请求。
+      const { sender } = event
+      if (win.isDestroyed() || sender !== win.webContents) return
 
-      // 构建菜单
-      const menu = Menu.buildFromTemplate(
-        menuItems.map((item: any) => ({
-          label: item.label,
-          type: item.type,
-          checked: item.checked,
-          click: () => {
-            // 返回点击结果给标题栏
-            win.webContents.send('detached-menu-result', { id: item.id })
-          }
-        }))
-      )
-
-      // 显示菜单
-      menu.popup({ window: win })
+      const selectedId = await floatingOverlayWindowManager.showMenu(sender, menuItems)
+      if (selectedId !== null && !sender.isDestroyed()) {
+        sender.send('detached-menu-result', { id: selectedId })
+      }
     }
 
     // 监听标题栏发送的窗口控制命令
@@ -631,17 +867,27 @@ class DetachedWindowManager {
   }
 
   /**
-   * 聚焦指定插件的分离窗口（单例模式使用）
-   * 如果插件已有分离窗口，则聚焦该窗口并返回 true
+   * 在单例插件重入时显示并聚焦已有的分离窗口，必要时撤销尚未提交的关闭。
+   * @param pluginPath 插件路径。
+   * @returns 找到并唤出分离窗口时返回 true。
    */
   public focusByPlugin(pluginPath: string): boolean {
     for (const windowInfo of this.detachedWindowMap.values()) {
-      if (windowInfo.pluginPath === pluginPath && !windowInfo.window.isDestroyed()) {
-        if (windowInfo.window.isMinimized()) windowInfo.window.restore()
+      const { window } = windowInfo
+      if (windowInfo.pluginPath === pluginPath && !window.isDestroyed()) {
+        // 退场期间重新打开时复用同一个页面，避免旧窗口的关闭清理影响新实例。
+        if (windowInfo.closeTimer) {
+          clearTimeout(windowInfo.closeTimer)
+          windowInfo.closeTimer = undefined
+          windowInfo.isClosing = false
+        }
+        if (windowInfo.isClosing) continue
+        if (windowInfo.waitingForFirstPaint) return true
+        if (window.isMinimized()) window.restore()
         // fix: macOS 上分离窗口即使已经是显示状态，也可能被其他 App/window 完全盖住，
         // 单独 focus() 不一定能提升窗口层级，所以先 show() 再 focus()，确保重入插件时窗口前置。
-        if (process.platform === 'darwin') windowInfo.window.show()
-        windowInfo.window.focus()
+        if (process.platform === 'darwin') window.show()
+        window.focus()
         return true
       }
     }
@@ -649,11 +895,17 @@ class DetachedWindowManager {
   }
 
   /**
-   * 获取指定插件的分离窗口中的 WebContentsView（单例重入使用）
+   * 获取指定插件可复用的分离视图。
+   * @param pluginPath 插件路径。
+   * @returns 可复用的页面视图，找不到时返回 null。
    */
   public getViewByPlugin(pluginPath: string): WebContentsView | null {
     for (const windowInfo of this.detachedWindowMap.values()) {
-      if (windowInfo.pluginPath === pluginPath && !windowInfo.window.isDestroyed()) {
+      if (
+        windowInfo.pluginPath === pluginPath &&
+        !windowInfo.window.isDestroyed() &&
+        (!windowInfo.isClosing || windowInfo.closeTimer)
+      ) {
         return windowInfo.view
       }
     }
@@ -718,6 +970,7 @@ class DetachedWindowManager {
     if (
       !info ||
       info.window.isDestroyed() ||
+      info.isClosing ||
       info.pluginName !== snapshot.pluginName ||
       info.pluginPath !== snapshot.pluginPath
     ) {
@@ -793,12 +1046,59 @@ class DetachedWindowManager {
   }
 
   /**
-   * 根据插件 webContents ID 查找对应的分离窗口
+   * 根据插件页面 ID 查找分离窗口。
+   * @param webContentsId 插件页面 ID。
+   * @returns 分离窗口，找不到时返回 null。
    */
   public getWindowByPluginWebContents(webContentsId: number): BrowserWindow | null {
+    return this.getInfoByPluginWebContents(webContentsId)?.window ?? null
+  }
+
+  /**
+   * 通知分离窗口的标题栏正文加载失败，标题栏尚未就绪时暂存提示。
+   * @param webContentsId 插件正文的 WebContents ID。
+   * @param message 向用户显示的加载失败信息。
+   * @returns 无返回值。
+   */
+  public notifyPluginLoadError(webContentsId: number, message: string): void {
+    const info = this.getInfoByPluginWebContents(webContentsId)
+    if (!info || info.isClosing || info.window.isDestroyed()) return
+
+    // 标题栏脚本尚未注册 IPC 监听时，留到加载完成再派发。
+    if (info.titlebarReady) {
+      info.window.webContents.send('show-plugin-error', message)
+    } else {
+      info.pendingPluginLoadError = message
+    }
+  }
+
+  /**
+   * 接收分离插件的焦点请求，标题栏尚未就绪时保留最新目标。
+   * @param webContentsId 请求焦点的插件页面 ID。
+   * @param request 要聚焦的区域，或标题栏输入框的选择操作。
+   * @returns 是否由分离窗口接管。
+   */
+  public requestFocus(webContentsId: number, request: DetachedFocusRequest): boolean {
+    const info = this.getInfoByPluginWebContents(webContentsId)
+    if (!info) return false
+
+    // 关闭中的分离窗口仍是请求来源，避免把焦点误交给主窗口。
+    if (!info.isClosing && !info.window.isDestroyed()) {
+      info.pendingFocus = request
+      this.applyPendingFocus(info)
+    }
+    return true
+  }
+
+  /**
+   * 查找插件页面对应的分离窗口信息。
+   * @param webContentsId 插件页面 ID。
+   * @returns 窗口信息，找不到时返回 null。
+   */
+  private getInfoByPluginWebContents(webContentsId: number): DetachedWindowInfo | null {
     for (const windowInfo of this.detachedWindowMap.values()) {
       if (windowInfo.view.webContents.id === webContentsId) {
-        return windowInfo.window
+        return windowInfo
       }
     }
     return null

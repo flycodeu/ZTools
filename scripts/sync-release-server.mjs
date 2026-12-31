@@ -2,8 +2,6 @@ import { readFileSync } from 'fs'
 import path from 'path'
 import { readUpdateMetadata } from './update-metadata.mjs'
 
-/* eslint-disable @typescript-eslint/explicit-function-return-type */
-
 /**
  * 读取发布同步所需的必填环境变量。
  * @param {string} name 环境变量名称。

@@ -5,7 +5,8 @@ import {
   LmdbDatabase as LmdbDb,
   ChangeEntry,
   RevisionRecord,
-  SyncMeta
+  SyncMeta,
+  AttachmentMetadata
 } from './types'
 import {
   generateNewRev,
@@ -20,15 +21,6 @@ import {
 import * as crypto from 'crypto'
 import { EventEmitter } from 'events'
 import { isAccountSyncDoc } from '../storage/storageRouting'
-
-interface AttachmentMetadata {
-  type: string
-  length: number
-  md5: string
-  digest?: string
-  name?: string
-  revpos?: number
-}
 
 interface CouchAttachmentStub {
   stub?: boolean
@@ -767,12 +759,18 @@ export class SyncApi {
     }
   }
 
+  /**
+   * 读取指定附件的元数据。
+   * @param id 附件文档 ID。
+   * @returns 附件元数据，记录缺失或读取失败时返回 null。
+   */
   getAttachmentType(id: string): AttachmentMetadata | null {
     try {
       const metadataStr = this.attachmentDb.get(`attachment-ext:${id}`)
       if (!metadataStr) return null
-      return safeJsonParse(metadataStr)
-    } catch (e: any) {
+      // 此键保存的是附件元数据 JSON，与附件二进制内容分别存储。
+      return JSON.parse(metadataStr) as AttachmentMetadata | null
+    } catch (e) {
       console.error('[LMDB] getAttachmentType error:', e)
       return null
     }
@@ -1026,21 +1024,24 @@ export class SyncApi {
     })
   }
 
+  /**
+   * 在同一事务中应用远端变更，失败时由调用方重放整批。
+   * @param changes 有序的远端变更。
+   * @returns 成功写入的数量。
+   * @throws 任一变更无法应用时回滚事务。
+   */
   applyRemoteBatch(changes: RemoteChangeLike[]): number {
     return this.env.transactionSync(() => {
       let applied = 0
       for (const change of changes) {
-        try {
-          if (change.deleted && !change.rev) {
-            this.mainDb.removeSync(change.docId)
-            this.metaDb.removeSync(change.docId)
-          } else {
-            this.applyRemoteChange(change)
-          }
-          applied++
-        } catch (err) {
-          console.error('[LMDB] applyRemoteBatch item failed:', change.docId, err)
+        if (change.deleted && !change.rev) {
+          this.mainDb.removeSync(change.docId)
+          this.metaDb.removeSync(change.docId)
+        } else {
+          const result = this.applyRemoteChange(change)
+          if (!result.ok) throw new Error(result.message || 'Remote change failed')
         }
+        applied++
       }
       return applied
     })

@@ -231,6 +231,21 @@ async function runScannerIsolated(scanPath, expectedCount, iterations) {
 }
 
 /**
+ * 删除本轮扫描留下的空目录，保留其他诊断实例的样本。
+ * @param {string} directory 诊断父目录。
+ * @returns {void} 无返回值。
+ * @throws {Error} 目录清理失败且原因并非目录不存在或非空。
+ */
+function removeEmptyDiagnosticDirectory(directory) {
+  try {
+    // 只移除空目录，不递归处理共用目录。
+    fs.rmdirSync(directory)
+  } catch (error) {
+    if (error?.code !== 'ENOTEMPTY' && error?.code !== 'ENOENT') throw error
+  }
+}
+
+/**
  * 执行单个隔离诊断场景并输出机器可读结果。
  *
  * @returns {Promise<void>} 场景完成后结束的 Promise。
@@ -311,14 +326,7 @@ async function main() {
     }
     if (path.resolve(diagnosticRoot).startsWith(`${path.resolve(expectedParent)}${path.sep}`)) {
       fs.rmSync(diagnosticRoot, { recursive: true, force: true })
-      try {
-        // 仅在所有诊断场景已清理、父目录确实为空时删除公共诊断目录。
-        fs.rmdirSync(expectedParent)
-      } catch (error) {
-        if (error?.code !== 'ENOTEMPTY' && error?.code !== 'ENOENT') {
-          throw error
-        }
-      }
+      removeEmptyDiagnosticDirectory(expectedParent)
     }
   }
 }

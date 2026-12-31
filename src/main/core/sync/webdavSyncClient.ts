@@ -3,17 +3,17 @@ import { EventEmitter } from 'events'
 import os from 'os'
 import type LmdbDatabase from '../lmdb/index'
 import type { DbDoc } from '../lmdb/types'
-import type { FullChangeEntry } from './types'
 import { normalizeWebdavRemoteDir, normalizeWebdavServerUrl } from '../../../shared/syncServerUrl'
 import type {
+  FullChangeEntry,
   ISyncEngine,
   SyncConfig,
+  SyncRetryStatus,
   SyncState,
   WebdavBlobManifestEntry,
   WebdavSyncManifest
 } from './types'
 import { SyncCheckpoint, SyncCheckpointStore } from './syncCheckpointStore'
-import type { SyncRetryStatus } from './syncTaskStore'
 import { ACCOUNT_SYNC_PREFIXES, isAccountSyncDoc } from '../storage/storageRouting'
 import { WebdavHttpClient, WebdavHttpError } from './webdavHttpClient'
 
@@ -406,10 +406,11 @@ export class WebDAVSyncClient extends EventEmitter implements ISyncEngine {
   }
 
   /**
-   * 对比远端清单与本地基线，仅下载版本不一致且需要拉取的文档与缺失附件。
+   * 拉取远端文档和附件，并通知设置页已应用的新增、修改与删除。
    * @param remoteManifest 远端下载的完整索引清单。
    * @param generation 发起本轮同步时的会话代数，用于在停用或重启后中止。
    * @returns 拉取阶段完成后结束的 Promise。
+   * @throws {Error} 远端读取或本地写入失败。
    */
   private async pullRemoteDiffs(
     remoteManifest: WebdavSyncManifest,
@@ -446,15 +447,16 @@ export class WebDAVSyncClient extends EventEmitter implements ISyncEngine {
           timestamp: remoteEntry.timestamp,
           doc: null
         })
-        if (res?.ok !== false) {
-          this.baselineDocs[docId] = remoteEntry.rev
-        }
+        // 写入失败时保持原进度，下一轮继续拉取。
+        if (!res.ok) throw new Error(res.message || '同步远端删除失败')
+        this.baselineDocs[docId] = remoteEntry.rev
+        pulledDocs.push({ _id: docId, _deleted: true })
         continue
       }
 
       const docResp = await this.httpClient.getJson<StoredDocPayload>(remoteEntry.docPath)
       if (this.stopped || generation !== this.sessionGeneration) return
-      if (docResp.notFound || !docResp.data) continue
+      if (docResp.notFound || !docResp.data) throw new Error('远端同步文档缺失，请稍后重试')
 
       const payload = docResp.data
       if (payload.doc?._attachments && typeof payload.doc._attachments === 'object') {
@@ -472,12 +474,9 @@ export class WebDAVSyncClient extends EventEmitter implements ISyncEngine {
         timestamp: payload._lastModified || remoteEntry.timestamp,
         doc: payload.doc
       })
-      if (res?.ok !== false) {
-        this.baselineDocs[docId] = remoteEntry.rev
-        if (payload.doc && res?.rev === appliedRev) {
-          pulledDocs.push(payload.doc)
-        }
-      }
+      if (!res.ok) throw new Error(res.message || '保存远端同步文档失败')
+      this.baselineDocs[docId] = remoteEntry.rev
+      if (payload.doc && res.rev === appliedRev) pulledDocs.push(payload.doc)
     }
 
     if (remoteManifest.serverSeq > this.checkpoint.remotePullSeq) {

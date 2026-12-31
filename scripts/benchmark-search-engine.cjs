@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/explicit-function-return-type -- Standalone CommonJS benchmark loads TypeScript source without building the app. */
 const fs = require('node:fs')
 const path = require('node:path')
 const Module = require('node:module')

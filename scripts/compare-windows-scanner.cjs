@@ -270,7 +270,8 @@ function deduplicateCommands(apps) {
     const dedupeTarget = appInfo._dedupeTarget || appInfo.path
     const dedupeKey = `${appInfo.name.toLowerCase()}|${dedupeTarget.toLowerCase()}`
     if (!uniqueApps.has(dedupeKey)) {
-      const { _dedupeTarget, ...cleanApp } = appInfo
+      const cleanApp = { ...appInfo }
+      delete cleanApp._dedupeTarget
       uniqueApps.set(dedupeKey, cleanApp)
     }
   }

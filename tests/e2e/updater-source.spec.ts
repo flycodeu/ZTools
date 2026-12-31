@@ -79,47 +79,47 @@ test('设置页更新偏好与更新弹窗多源自由切换端到端验证', as
   try {
     electronApp = await launchTestApp(dataRoot, legacyRoot)
     const mainPage = await electronApp.firstWindow()
+    const mainWindow = await electronApp.browserWindow(mainPage)
     const searchInput = mainPage.locator('.search-input')
+    // 等首次唤醒完成，避免主窗口显示时清空查询。
     await expect(searchInput).toBeVisible()
+    await expect
+      .poll(() => mainWindow.evaluate((win) => win.isVisible() && win.isFocused()))
+      .toBe(true)
+    await expect(searchInput).toBeFocused()
 
-    // 导航到“关于 ZTools”设置页并等待正文稳定特征渲染完成。
-    await searchInput.fill('关于 ZTools')
+    // 列表模式显示插件名称，可排除 Windows 的同名“关于”指令。
+    await mainWindow.evaluate((win) => win.webContents.send('update-search-mode', 'list'))
+    await searchInput.fill('关于')
+    await expect(searchInput).toHaveValue('关于')
     const aboutResult = mainPage
-      .locator('.app-item, .list-item')
-      .filter({ hasText: '关于 ZTools' })
-      .first()
+      .locator('.list-item')
+      .filter({ has: mainPage.locator('.item-title', { hasText: /^关于$/ }) })
+      .filter({ has: mainPage.locator('.item-badge', { hasText: /^设置$/ }) })
     await expect(aboutResult).toBeVisible()
     await aboutResult.click()
     await expect
       .poll(() => readSettingsText(electronApp!), { timeout: 15_000 })
       .toContain('检查更新')
 
-    // 打开右上角“更新选项”菜单，验证默认源与关闭官方提示开关持久化。
-    const prefsAfterToggle = await executeInSettings(
-      electronApp,
-      `(async () => {
-        const btn = document.querySelector('button[aria-label="更新选项"]')
-        if (!(btn instanceof HTMLButtonElement)) throw new Error('未找到更新选项按钮')
-        btn.click()
-        await new Promise((resolve) => setTimeout(resolve, 150))
-
-        const select = document.querySelector('select[aria-label="选择默认更新源"]')
-        if (!(select instanceof HTMLSelectElement)) throw new Error('未找到默认更新源选择框')
-        if (select.value !== 'mine') {
-          throw new Error('期望默认更新源为 mine，实际为: ' + select.value)
-        }
-
-        const menu = document.querySelector('.update-options-menu')
-        const checkboxes = menu ? Array.from(menu.querySelectorAll('input[type="checkbox"]')) : []
-        const ignoreInput = checkboxes[0]
-        if (!(ignoreInput instanceof HTMLInputElement)) throw new Error('未找到关闭官方新版本提示开关')
-        ignoreInput.click()
-        await new Promise((resolve) => setTimeout(resolve, 200))
-
-        return await window.ztools.internal.updaterGetPreferences()
-      })()`
-    )
-    expect(prefsAfterToggle).toEqual({
+    // 通过真实的分段按钮与开关验证更新源偏好持久化。
+    const settings = mainPage
+      .context()
+      .pages()
+      .find((item) => item.url().startsWith(settingsUrlFragments[0]))!
+    const mine = settings.getByTestId('update-source-mine')
+    const official = settings.getByTestId('update-source-official')
+    const notice = settings.getByRole('switch', { name: '官方新版本提示' })
+    await expect(mine).toHaveAttribute('aria-selected', 'true')
+    await official.click()
+    await expect(official).toHaveAttribute('aria-selected', 'true')
+    await mine.click()
+    await expect(mine).toHaveAttribute('aria-selected', 'true')
+    await notice.click()
+    await expect(notice).toHaveAttribute('aria-checked', 'false')
+    expect(
+      await executeInSettings(electronApp, 'window.ztools.internal.updaterGetPreferences()')
+    ).toEqual({
       preferredUpdateSource: 'mine',
       ignoreOfficialUpdateNotice: true
     })
@@ -162,7 +162,7 @@ test('设置页更新偏好与更新弹窗多源自由切换端到端验证', as
     )
 
     const updatePage = await updateWindowPromise
-    await updatePage.waitForLoadState('domcontentloaded')
+    await expect(updatePage.locator('.update-window')).toBeVisible()
 
     const mockUpdatePayload = {
       version: '3.3.0',
@@ -251,10 +251,10 @@ test('设置页更新偏好与更新弹窗多源自由切换端到端验证', as
       win.webContents.send('update-info', payload)
     }, mockUpdatePayload)
 
-    const sourceSelect = updatePage.locator('#update-source')
+    const sourceSelect = updatePage.getByRole('combobox', { name: '下载渠道' })
     await expect(updatePage.locator('.impact-banner')).toBeVisible()
     await expect(updatePage.locator('.impact-badge')).toContainText('影响较大')
-    await expect(sourceSelect).toHaveValue('1')
+    await expect(sourceSelect).toContainText('官方源')
     await expect(sourceSelect).toBeEnabled()
 
     // 模拟已进入下载中与已下载完成状态，验证下载渠道下拉框不再被锁死且可切换重置状态。
@@ -278,19 +278,42 @@ test('设置页更新偏好与更新弹窗多源自由切换端到端验证', as
       )
       win?.webContents.send('update-downloaded', { version: '3.3.0' })
     })
-    await expect(updatePage.locator('.confirm')).toContainText('立即安装')
+    await expect(updatePage.getByTestId('update-primary')).toContainText('立即安装')
     await expect(sourceSelect).toBeEnabled()
 
     // 从“官方源 (1)”自由切换到“我的源 (-100)”，确认版本与更新日志联动切换并重置下载态。
-    await sourceSelect.selectOption('-100')
-    await expect(updatePage.locator('.title')).toContainText('0.0.2')
+    await sourceSelect.click()
+    await expect(sourceSelect).toHaveAttribute('aria-expanded', 'true')
+    // ZSelect 的选项位于独立浮层窗口，等菜单定位完成后再选择。
+    await expect
+      .poll(() =>
+        electronApp!.evaluate(({ BrowserWindow }) => {
+          const overlay = BrowserWindow.getAllWindows().find(
+            (win) =>
+              !win.isDestroyed() &&
+              win.isVisible() &&
+              win.webContents.getURL().endsWith('/floating-overlay.html')
+          )
+          if (!overlay) return false
+          return overlay.webContents.executeJavaScript(`(() => {
+        const options = document.querySelectorAll('.glass-context-menu:not(.is-preparing) [role="option"]')
+        const mine = [...options].find((node) => node.textContent.includes('我的源'))
+        if (!mine) return false
+        mine.click()
+        return true
+      })()`)
+        })
+      )
+      .toBe(true)
+    await expect(sourceSelect).toContainText('我的源')
+    await expect(updatePage.getByTestId('update-version')).toContainText('0.0.2')
     await expect(updatePage.locator('.changelog')).toContainText('新增自定义插件增强')
     await expect(updatePage.locator('.changelog form, .changelog input')).toHaveCount(0)
-    await expect(updatePage.locator('.confirm')).toContainText('下载并安装')
+    await expect(updatePage.getByTestId('update-primary')).toContainText('下载并安装')
 
     // 验证较长的“我的源”文案被截断约束在左侧区域内，不与“稍后更新”按钮重叠。
     const selectBox = await sourceSelect.boundingBox()
-    const cancelBox = await updatePage.locator('.btn.cancel').boundingBox()
+    const cancelBox = await updatePage.getByTestId('update-secondary').boundingBox()
     expect(selectBox).not.toBeNull()
     expect(cancelBox).not.toBeNull()
     expect(selectBox!.x + selectBox!.width).toBeLessThanOrEqual(cancelBox!.x)

@@ -25,8 +25,8 @@ done
 # 空列表时不调用 prettier，避免它在无文件参数时处理整个目录。
 [ -s "$FORMAT_LIST" ] || exit 0
 
-# 不支持的文件类型和 .prettierignore 中的文件由 prettier 自行跳过。
-xargs -0 pnpm exec prettier --write --ignore-unknown -- <"$FORMAT_LIST"
-xargs -0 git add -- <"$FORMAT_LIST"
+# 为 Windows 的 pnpm.cmd 包装命令和路径引号留出空间，大批量合并时分批处理。
+xargs -0 -s 6000 pnpm exec prettier --write --ignore-unknown -- <"$FORMAT_LIST"
+xargs -0 -s 6000 git add -- <"$FORMAT_LIST"
 
 #pnpm run lint

@@ -9,7 +9,7 @@ const root = path.resolve(__dirname, '../..')
 /**
  * 在已加载的通用设置插件视图中读取或操作 GPU 开关。
  * @param app 源码 Electron 实例。
- * @param action 在设置页面执行的表达式，可使用开关 input。
+ * @param action 在设置页面执行的表达式，可使用开关按钮 input。
  * @returns 表达式的结果；设置或开关尚未就绪时返回 undefined。
  */
 function inGpuSetting<T>(app: ElectronApplication, action: string): Promise<T | undefined> {
@@ -20,7 +20,7 @@ function inGpuSetting<T>(app: ElectronApplication, action: string): Promise<T | 
         .find((contents) => contents.getURL().startsWith(url))
       return view?.executeJavaScript(`(async () => {
         if (!document.body?.innerText.includes('开机自动启动')) return undefined
-        const input = document.querySelector('input[aria-labelledby="gpu-acceleration-label"]')
+        const input = document.querySelector('[role="switch"][aria-labelledby="gpu-acceleration-label"]')
         if (!input) return undefined
         return (${action})
       })()`)
@@ -83,10 +83,10 @@ test('Windows 完全禁用 GPU 加速开关在重启后切换启动策略', asyn
         .poll(() =>
           inGpuSetting(
             app!,
-            `({ label: document.getElementById('gpu-acceleration-label')?.textContent.trim(), checked: input.checked })`
+            `({ label: document.getElementById('gpu-acceleration-label')?.textContent.trim(), checked: input.getAttribute('aria-checked') })`
           )
         )
-        .toEqual({ label: '完全禁用 GPU 加速', checked: fullyDisabled })
+        .toEqual({ label: '完全禁用 GPU 加速', checked: String(fullyDisabled) })
       if (next !== undefined) {
         // 触发真实控件的保存逻辑，而不是从测试直接写数据库。
         await inGpuSetting(app, 'input.click()')

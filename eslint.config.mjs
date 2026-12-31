@@ -19,6 +19,19 @@ export default defineConfig(
   tseslint.configs.recommended,
   eslintPluginVue.configs['flat/recommended'],
   {
+    files: ['**/*.{js,cjs,mjs}'],
+    rules: { '@typescript-eslint/explicit-function-return-type': 'off' }
+  },
+  {
+    files: ['**/*.cjs', 'internal-plugins/**/preload.js'],
+    languageOptions: { sourceType: 'commonjs' },
+    rules: { '@typescript-eslint/no-require-imports': 'off' }
+  },
+  {
+    files: ['docs/examples/**/preload.js'],
+    languageOptions: { globals: { ztools: 'readonly' } }
+  },
+  {
     files: ['**/*.vue'],
     languageOptions: {
       parser: vueParser,
@@ -55,5 +68,10 @@ export default defineConfig(
       ]
     }
   },
-  eslintConfigPrettier
+  eslintConfigPrettier,
+  {
+    // 独立子模块按自身的 Git 换行设置检出。
+    files: ['ztools-plugin-cli/src/**/*.ts'],
+    rules: { 'prettier/prettier': ['warn', { endOfLine: 'auto' }] }
+  }
 )

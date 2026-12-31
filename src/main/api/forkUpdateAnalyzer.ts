@@ -65,7 +65,7 @@ export interface RepoLatestReleaseInfo {
   error?: string
 }
 
-export interface PackageDiffFlags {
+interface PackageDiffFlags {
   electronMajorChanged: boolean
   dependenciesChanged: boolean
 }
@@ -171,7 +171,7 @@ async function safeHttpGet(url: string, headers: Record<string, string> = {}): P
  * @param includePrerelease 是否包含预发布版本。
  * @returns 最新版本、变更日志与下载链接信息。
  */
-export async function fetchGitHubRepoLatestRelease(
+async function fetchGitHubRepoLatestRelease(
   owner: string,
   repo: string,
   includePrerelease: boolean

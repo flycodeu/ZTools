@@ -13,6 +13,8 @@ import {
   RemoteCheckpointPayload
 } from './types'
 import { SyncCheckpoint, SyncCheckpointStore } from './syncCheckpointStore'
+import { applyPullPage, clearPullFragments } from './pullPage'
+import type { PullPage } from './types'
 import { SyncRetryScheduler } from './syncRetryScheduler'
 import {
   DownloadBlobTaskPayload,
@@ -23,6 +25,12 @@ import {
   UploadBlobTaskPayload
 } from './syncTaskStore'
 import { ACCOUNT_SYNC_PREFIXES } from '../storage/storageRouting'
+import { SYNC_SUBSCRIPTION_REQUIRED } from '../../../shared/officialSyncSubscription'
+import { isOfficialSyncServerUrl } from '../../../shared/syncServerUrl'
+import {
+  syncServerMessageSchema,
+  syncServerProtocolTypes
+} from '../../../shared/schemas/syncProtocol'
 import {
   clearInvalidStoredAccessToken,
   loadStoredSyncConfig,
@@ -36,6 +44,7 @@ import {
  */
 const PUSH_BATCH_SIZE = 50
 const SYNC_PROTOCOL_VERSION = 2
+const SUBSCRIPTION_PAUSED_MESSAGE = '官方同步需要开通或续费'
 
 /** 需要同步的文档前缀白名单 */
 export const SYNC_PREFIXES = ACCOUNT_SYNC_PREFIXES
@@ -43,6 +52,8 @@ export const SYNC_PREFIXES = ACCOUNT_SYNC_PREFIXES
 export class SyncClient extends EventEmitter implements ISyncEngine {
   private ws: WebSocket | null = null
   private remotePullSeq: number = 0
+  private pagedPull = false
+  private notifiedSeq = 0
   private localPushSeq: number = 0
   private state: SyncState = 'disconnected'
   private reconnectDelay: number = 1000
@@ -62,6 +73,9 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
   private currentPushTaskId: string | null = null
   private pushMode: 'queue' | 'task' | null = null
   private fullScanPushUpperSeq: number | null = null
+  // 旧协议分批拉取进行中时暂存实时变更，避免提前提交检查点跳过未完成批次。
+  private pullBatchInProgress: boolean = false
+  private pendingRemoteChanges: FullChangeEntry[] = []
   private checkpoint: SyncCheckpoint
   private checkpointStore: SyncCheckpointStore
   private taskStore: SyncTaskStore
@@ -91,8 +105,23 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
     return this.retryScheduler.getStatus()
   }
 
+  /**
+   * 在同步未因订阅暂停时立即处理持久化重试任务。
+   * @returns 无返回值。
+   */
   retryNow(): void {
+    if (this.state === 'subscription-required') return
     this.retryScheduler.retryNow()
+  }
+
+  /**
+   * 订阅恢复后为同一官方账号重新连接，继续使用原来的进度和任务。
+   * @param uid 已确认订阅生效的账号。
+   * @returns 无返回值。
+   */
+  resumeAfterSubscription(uid: string): void {
+    if (!uid || this.config?.username !== uid || this.state !== 'subscription-required') return
+    this.performSync()
   }
 
   /**
@@ -137,18 +166,27 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
   }
 
   /**
-   * 重启同步（对标 uTools 的 restartDbSync）
+   * 在自动唤醒等场景按冷却时间重启同步。
+   * @returns 无返回值。
    */
   restartSync(): void {
+    if (this.state === 'subscription-required') return
     if (Date.now() - this.syncStartedAt < 300000) return // 5 分钟内不重启
     this.disconnect(false)
     setImmediate(() => this.connect())
   }
 
   /**
-   * 强制立即重新同步（无冷却期）
+   * 主动重连以立即同步，或复核暂停账号的最新访问资格。
+   * @returns 无返回值。
    */
   performSync(): void {
+    if (this.state === 'subscription-required') {
+      // 允许手动复核一次，处理其他设备续费或服务端关闭拦截的情况。
+      if (!this.config?.enabled) return
+      this.connect()
+      return
+    }
     this.disconnect(false)
     setImmediate(() => this.connect())
   }
@@ -244,6 +282,7 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
     this.checkpointLoadedFromRemote = false
 
     const tasksCleared = this.taskStore.clear()
+    if (activeConfig) clearPullFragments(this.db, this.buildCheckpointIdFor(activeConfig))
 
     this.checkpoint = this.checkpointStore.reset(
       activeConfig?.username,
@@ -270,16 +309,42 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
     this.emit('state', state)
   }
 
+  /**
+   * 清理旧协议分批拉取状态与暂存实时变更，确保连接切换后不跨批次提交进度。
+   * @returns 无返回值。
+   */
+  private resetLegacyPullBatchState(): void {
+    this.pullBatchInProgress = false
+    this.pendingRemoteChanges = []
+  }
+
+  /**
+   * 释放连接和调度资源，先让旧连接的迟到事件失效。
+   * @param emitDisconnected 是否通知界面进入未连接状态。
+   * @returns 无返回值。
+   */
   private disconnect(emitDisconnected = true): void {
     this.clearTimers()
-    if (this.ws) {
-      this.ws.close()
-      this.ws = null
-    }
+    this.resetLegacyPullBatchState()
+    const socket = this.ws
+    this.ws = null
+    socket?.close()
     this.stopListeningLocalChanges()
     if (emitDisconnected) {
       this.setState('disconnected')
     }
+  }
+
+  /**
+   * 仅为官方连接处理订阅限制。
+   * @returns 当前服务是否使用官方同步订阅。
+   */
+  private usesOfficialSubscription(): boolean {
+    // 旧配置尚无 provider 字段，沿用官方地址识别规则。
+    return (
+      (this.config?.provider ?? 'official') === 'official' &&
+      isOfficialSyncServerUrl(this.config?.serverUrl)
+    )
   }
 
   /**
@@ -310,7 +375,6 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
       if (this.ws !== ws) return
       console.log('[SyncClient] 连接已建立')
       console.log(`[SyncClient][Trace] websocket open +${Date.now() - this.startTraceAt}ms`)
-      this.reconnectDelay = 1000
       this.setState('authenticating')
       console.log(`[SyncClient][Trace] state authenticating +${Date.now() - this.startTraceAt}ms`)
       void this.authenticateSocket(ws).catch((error) => {
@@ -319,18 +383,22 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
     })
 
     ws.on('message', (raw: WebSocket.Data) => {
-      if (this.ws !== ws) return
-      try {
-        const msg: ServerMessage = JSON.parse(raw.toString())
-        this.handleMessage(msg)
-      } catch (err) {
-        console.error('[SyncClient] 消息解析失败:', err)
-      }
+      // 关闭握手期间仍可能收到已排队的数据，不能继续推进检查点。
+      if (this.ws === ws && ws.readyState === WebSocket.OPEN) this.handleSocketMessage(ws, raw)
     })
 
-    ws.on('close', () => {
+    ws.on('close', (code, reason) => {
       if (this.ws !== ws) return
+      if (
+        code === 1008 &&
+        reason.toString() === SYNC_SUBSCRIPTION_REQUIRED &&
+        this.usesOfficialSubscription()
+      ) {
+        this.pauseForSubscription()
+        return
+      }
       console.log('[SyncClient] 连接已关闭')
+      this.resetLegacyPullBatchState()
       if (this.checkpoint.push?.inProgress) {
         this.checkpoint = this.checkpointStore.failPush(
           this.checkpoint,
@@ -351,9 +419,57 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
     })
   }
 
+  /**
+   * 校验并分发入站消息，遇到无效同步消息时从已提交的检查点重连。
+   * @param ws 收到消息的连接。
+   * @param raw 当前连接收到的消息正文。
+   * @returns 无返回值。
+   */
+  private handleSocketMessage(ws: WebSocket, raw: WebSocket.Data): void {
+    let payload: unknown
+    try {
+      const buffer =
+        typeof raw === 'string' || Buffer.isBuffer(raw)
+          ? raw
+          : Array.isArray(raw)
+            ? Buffer.concat(raw)
+            : Buffer.from(raw)
+      payload = JSON.parse(buffer.toString())
+    } catch {
+      console.error('[SyncClient] 无法解码同步消息，关闭连接')
+      this.resetLegacyPullBatchState()
+      ws.close()
+      return
+    }
+
+    const type = payload && typeof payload === 'object' && 'type' in payload ? payload.type : null
+    // 带有未知类型的扩展与同步进度无关，可以继续处理当前连接。
+    if (typeof type === 'string' && type && !syncServerProtocolTypes.has(type)) return
+
+    // 消息必须通过校验才能修改同步状态或写入文档。
+    const parsed = syncServerMessageSchema.safeParse(payload)
+    if (!parsed.success) {
+      console.error('[SyncClient] 无效同步消息，关闭连接:', parsed.error.issues[0]?.path)
+      this.resetLegacyPullBatchState()
+      ws.close()
+      return
+    }
+    try {
+      this.handleMessage(parsed.data)
+    } catch (error) {
+      console.error('[SyncClient] 消息处理失败:', error)
+    }
+  }
+
+  /**
+   * 根据本次连接协商的能力分发同步消息。
+   * @param msg 服务端消息。
+   * @returns 无返回值。
+   */
   private handleMessage(msg: ServerMessage): void {
     switch (msg.type) {
       case 'auth_ok': {
+        this.resetLegacyPullBatchState()
         console.log('[SyncClient] 认证成功, remote serverSeq:', msg.serverSeq)
         console.log(`[SyncClient][Trace] auth_ok received +${Date.now() - this.startTraceAt}ms`)
         const serverEpoch = msg.syncEpoch || 0
@@ -372,7 +488,18 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
         this.localPushSeq = this.checkpoint.localPushSeq
         this.checkpointLoadedFromRemote = false
         this.checkpointId = this.buildCheckpointId()
+        this.pagedPull = !!msg.features?.pagedPull
+        this.notifiedSeq = msg.serverSeq
+        if (
+          this.checkpoint.page &&
+          (!this.pagedPull || this.checkpoint.page.epoch !== serverEpoch)
+        ) {
+          clearPullFragments(this.db, this.checkpointId)
+          this.checkpoint = { ...this.checkpoint, page: undefined }
+          this.checkpointStore.save(this.checkpoint)
+        }
         this.startHeartbeat()
+        this.retryScheduler.resumeIfStopped()
         if (this.shouldResetRemoteCheckpoint) {
           this.putRemoteCheckpoint()
           this.shouldResetRemoteCheckpoint = false
@@ -392,6 +519,19 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
         })
         break
 
+      case 'pull_page':
+        if (this.pagedPull && this.state === 'pulling') this.receivePage(msg)
+        break
+      case 'pull_available':
+        this.notifiedSeq = Math.max(this.notifiedSeq, msg.seq)
+        if (
+          this.pagedPull &&
+          this.state === 'live' &&
+          !this.pushMode &&
+          this.notifiedSeq > this.remotePullSeq
+        )
+          this.startPull()
+        break
       case 'change':
         this.handleRemoteChange(msg.change)
         break
@@ -405,7 +545,7 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
         break
 
       case 'checkpoint':
-        this.handleRemoteCheckpoint(msg.checkpoint)
+        this.handleRemoteCheckpoint(msg.checkpoint ?? undefined)
         break
 
       case 'checkpoint_ok':
@@ -445,6 +585,7 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
         token: this.config.token,
         deviceId: this.config.deviceId,
         deviceName: os.hostname(),
+        pagedPull: true,
         protocolVersion: SYNC_PROTOCOL_VERSION
       } satisfies ClientMessage)
     )
@@ -573,6 +714,10 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
 
   // ==================== 阶段一：拉取 ====================
 
+  /**
+   * 从本地持久化的页或增量进度发起拉取。
+   * @returns 无返回值。
+   */
   private startPull(): void {
     this.setState('pulling')
     console.log('[SyncClient] 开始拉取, since:', this.remotePullSeq)
@@ -580,6 +725,15 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
       `[SyncClient][Trace] pull start since=${this.remotePullSeq} +${Date.now() - this.startTraceAt}ms`
     )
 
+    if (this.pagedPull) {
+      this.send({
+        type: 'pull_page',
+        since: this.remotePullSeq,
+        snapshot: this.shouldRequestSnapshot,
+        cursor: this.checkpoint.page
+      })
+      return
+    }
     this.send({
       type: 'pull',
       since: this.remotePullSeq,
@@ -588,6 +742,48 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
     })
   }
 
+  /**
+   * 原子应用一页，再决定继续追数据或切换到推送阶段。
+   * @param page 当前拉取响应。
+   * @returns 无返回值。
+   */
+  private receivePage(page: PullPage): void {
+    try {
+      const result = applyPullPage(
+        this.db,
+        this.checkpointStore,
+        this.checkpoint,
+        this.checkpointId,
+        page
+      )
+      this.checkpoint = result.checkpoint
+      this.remotePullSeq = this.checkpoint.remotePullSeq
+      this.reconnectDelay = 1000
+      this.putRemoteCheckpoint()
+      if (result.changes.length) {
+        this.emit(
+          'pull',
+          result.changes.filter((c) => c.doc).map((c) => c.doc)
+        )
+        this.downloadMissingDocumentAttachments(result.changes)
+      }
+      if (!page.next) this.shouldRequestSnapshot = false
+      // 新写入只唤醒下一轮拉取，不能跳过固定水位内尚未收到的页。
+      if (page.next || page.snapshot) this.startPull()
+      else this.startPush()
+    } catch (error) {
+      this.emit('sync-error', error instanceof Error ? error.message : String(error))
+      this.ws?.close()
+    }
+  }
+
+  /**
+   * 应用旧协议的批量拉取结果，在连接仍有效时提交进度。
+   * @param changes 本次响应中的文档变更。
+   * @param seq 本次响应的水位。
+   * @param options 快照与同步世代信息。
+   * @returns 无返回值。
+   */
   private handlePullResponse(
     changes: FullChangeEntry[] = [],
     seq: number,
@@ -597,6 +793,7 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
     const docChanges = Array.isArray(changes) ? changes : []
     this.checkpoint = this.checkpointStore.beginPull(this.checkpoint, seq)
 
+    const socket = this.ws
     if (docChanges.length <= BATCH_SIZE) {
       // 少量变更，直接批量写入
       try {
@@ -606,6 +803,8 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
         this.checkpoint = this.checkpointStore.failPull(this.checkpoint, err)
         console.error('[SyncClient] 应用拉取变更失败:', err)
         this.setState('error')
+        // 写入失败时关闭当前连接，避免后续实时变更越过未应用文档推进检查点。
+        socket?.close()
       }
       return
     }
@@ -613,11 +812,40 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
     // 大量变更，分批 + yield 避免阻塞 UI
     let offset = 0
     let totalDownloaded = 0
+    // 标记分批拉取进行中，确保期间到达的实时变更延后至整批提交后再应用。
+    this.pullBatchInProgress = true
 
+    /**
+     * 在连接有效期间应用下一批文档，最后一批结束后提交检查点并回放暂存实时变更。
+     * @returns 无返回值。
+     */
     const processNextBatch = (): void => {
+      // 让旧连接已经排队的批次随关闭失效，从最后一次提交的位置重新拉取。
+      if (this.ws !== socket || socket?.readyState !== WebSocket.OPEN) {
+        this.resetLegacyPullBatchState()
+        return
+      }
       const batch = docChanges.slice(offset, offset + BATCH_SIZE)
       if (batch.length === 0) {
-        this.finishPull(totalDownloaded, docChanges, seq, options)
+        const queuedChanges = this.pendingRemoteChanges.splice(0)
+        this.pullBatchInProgress = false
+        try {
+          this.finishPull(totalDownloaded, docChanges, seq, options)
+        } catch (err) {
+          // 收尾阶段监听器或推送启动同步抛错时立即关闭连接，防止后续实时帧越过未回放的暂存变更。
+          this.resetLegacyPullBatchState()
+          console.error('[SyncClient] 完成分批拉取失败:', err)
+          this.setState('error')
+          socket?.close()
+          return
+        }
+        // 按到达顺序回放分批期间暂存的实时变更，任一条写入失败即中止回放并关闭连接。
+        for (const pendingChange of queuedChanges) {
+          if (this.ws !== socket || socket?.readyState !== WebSocket.OPEN) break
+          if (!this.handleRemoteChange(pendingChange)) {
+            break
+          }
+        }
         return
       }
 
@@ -625,9 +853,12 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
         totalDownloaded += this.db.applyRemoteBatch(batch)
         offset += BATCH_SIZE
       } catch (err) {
+        this.resetLegacyPullBatchState()
         this.checkpoint = this.checkpointStore.failPull(this.checkpoint, err)
         console.error('[SyncClient] 应用拉取批次失败:', err)
         this.setState('error')
+        // 批次写入异常后立即关闭连接，防止后续更高序号实时变更跳过失败批次。
+        socket?.close()
         return
       }
 
@@ -638,6 +869,14 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
     processNextBatch()
   }
 
+  /**
+   * 应用完整旧协议响应后保存进度并恢复重连等待时间。
+   * @param downloaded 已应用的变更数。
+   * @param changes 本次响应中的文档变更。
+   * @param seq 已消费的服务端序号。
+   * @param options 快照与同步世代信息。
+   * @returns 无返回值。
+   */
   private finishPull(
     downloaded: number,
     changes: FullChangeEntry[],
@@ -650,6 +889,7 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
     })
     this.remotePullSeq = this.checkpoint.remotePullSeq
     this.putRemoteCheckpoint()
+    this.reconnectDelay = 1000
     if (options.snapshot || options.reset) {
       this.shouldRequestSnapshot = false
     }
@@ -825,12 +1065,18 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
     }
   }
 
-  // 初始化分批推送队列并发出第一批
+  /**
+   * 初始化队列并推送第一批，连接切换后忽略旧批次迟到的错误。
+   * @param changes 待推送的变更。
+   * @returns 无返回值。
+   */
   private beginBatchPush(changes: FullChangeEntry[]): void {
+    const socket = this.ws
     this.pushQueue = changes
     this.pushOffset = 0
     this.pushMode = 'queue'
     this.sendNextBatch().catch((err) => {
+      if (this.ws !== socket) return
       console.error('[SyncClient] 推送批次准备失败:', err)
       this.failCurrentPushTask(err)
       this.checkpoint = this.checkpointStore.failPush(this.checkpoint, err)
@@ -838,8 +1084,13 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
     })
   }
 
-  // 发送当前批次（pushOffset 指向队列起始位置）
+  /**
+   * 先持久化当前批次，附件上传后向同一条连接提交推送。
+   * @returns 批次发出或旧连接失效后结束的 Promise。
+   * @throws 附件准备或持久化失败时抛出错误。
+   */
   private async sendNextBatch(): Promise<void> {
+    const socket = this.ws
     const batch = this.pushQueue.slice(this.pushOffset, this.pushOffset + PUSH_BATCH_SIZE)
     if (batch.length === 0) {
       // 所有批次推送完毕
@@ -863,6 +1114,7 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
     })
     this.retryScheduler.emitStatus()
     await this.uploadAttachmentBlobsForChanges(batch)
+    if (this.ws !== socket) return
     console.log(`[SyncClient] 推送批次 ${this.pushOffset + 1}-${end} / ${total}`)
     console.log('[SyncClient][Trace] push batch send', {
       start: this.pushOffset + 1,
@@ -873,6 +1125,11 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
     this.send({ type: 'push', changes: batch, protocolVersion: SYNC_PROTOCOL_VERSION })
   }
 
+  /**
+   * 确认本地上传，分页模式通过增量拉取覆盖并发写入。
+   * @param seq 已提交的服务端序号。
+   * @returns 无返回值。
+   */
   private handlePushOk(seq: number): void {
     console.log('[SyncClient][Trace] push_ok received', {
       seq,
@@ -893,7 +1150,9 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
     // 推进游标到下一批
     this.pushOffset += PUSH_BATCH_SIZE
 
-    if (seq > this.remotePullSeq) {
+    if (this.pagedPull) {
+      this.notifiedSeq = Math.max(this.notifiedSeq, seq)
+    } else if (seq > this.remotePullSeq) {
       this.remotePullSeq = seq
       this.checkpoint = this.checkpointStore.commitPull(this.checkpoint, seq)
       this.putRemoteCheckpoint()
@@ -910,7 +1169,9 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
       this.commitSyntheticPushCheckpoint()
     }
 
+    const socket = this.ws
     this.sendNextBatch().catch((err) => {
+      if (this.ws !== socket) return
       console.error('[SyncClient] 推送下一批失败:', err)
       this.failCurrentPushTask(err)
       this.checkpoint = this.checkpointStore.failPush(this.checkpoint, err)
@@ -918,7 +1179,13 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
     })
   }
 
+  /**
+   * 为当前推送补齐缺失附件，并在原连接仍有效时重发。
+   * @param missingDigests 服务端缺失的附件摘要。
+   * @returns 无返回值。
+   */
   private handlePushMissing(missingDigests: string[]): void {
+    const socket = this.ws
     const batch = this.pushQueue.slice(this.pushOffset, this.pushOffset + PUSH_BATCH_SIZE)
     for (const change of batch) {
       if (!change.doc || change.deleted) continue
@@ -942,10 +1209,12 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
     this.retryScheduler.emitStatus()
     this.uploadAttachmentBlobsForChanges(batch, new Set(missingDigests))
       .then(() => {
+        if (this.ws !== socket) return
         console.warn(`[SyncClient] 服务端缺失 ${missingDigests.length} 个附件 blob，已补传并重试`)
         this.send({ type: 'push', changes: batch, protocolVersion: SYNC_PROTOCOL_VERSION })
       })
       .catch((err) => {
+        if (this.ws !== socket) return
         console.error('[SyncClient] 缺失附件 blob 补传失败:', err)
         this.failCurrentPushTask(err)
         this.checkpoint = this.checkpointStore.failPush(this.checkpoint, err)
@@ -962,12 +1231,22 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
 
     if (this.state === 'pushing') {
       this.enterLiveMode()
+    } else if (this.state === 'live' && this.pagedPull && this.notifiedSeq > this.remotePullSeq) {
+      this.startPull()
     }
   }
 
   // ==================== 阶段三：实时同步 ====================
 
+  /**
+   * 追平推送期间的新变更后开始监听本地编辑。
+   * @returns 无返回值。
+   */
   private enterLiveMode(): void {
+    if (this.pagedPull && this.notifiedSeq > this.remotePullSeq) {
+      this.startPull()
+      return
+    }
     this.setState('live')
     console.log('[SyncClient] 进入实时同步模式')
     console.log(`[SyncClient][Trace] state live +${Date.now() - this.startTraceAt}ms`)
@@ -1047,6 +1326,12 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
     return `push_batch:${fromSeq}:${toSeq}:${crypto.createHash('sha1').update(revs).digest('hex')}`
   }
 
+  /**
+   * 在对应的同步阶段重试持久化任务。
+   * @param task 待重试的任务。
+   * @returns 请求已发送或附件任务已完成的 Promise。
+   * @throws 服务暂不可用、传输失败或推送尚未就绪时交回调度器。
+   */
   private async runSyncTask(task: SyncTask): Promise<void> {
     if (task.type === 'upload_blob') {
       const payload = task.payload as UploadBlobTaskPayload
@@ -1065,7 +1350,10 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
       return
     }
     if (task.type === 'push_batch') {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      if (this.state !== 'live' || this.pushMode)
+        throw new Error('Waiting for live sync before retrying push')
+      const socket = this.ws
+      if (!socket || socket.readyState !== WebSocket.OPEN) {
         throw new Error('WebSocket is not connected')
       }
       const payload = task.payload as PushBatchTaskPayload
@@ -1075,6 +1363,7 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
       this.pushOffset = 0
       this.checkpoint = this.checkpointStore.beginPush(this.checkpoint, payload.changes)
       await this.uploadAttachmentBlobsForChanges(payload.changes)
+      if (this.ws !== socket) throw new Error('WebSocket closed during push')
       this.send({ type: 'push', changes: payload.changes, protocolVersion: SYNC_PROTOCOL_VERSION })
     }
   }
@@ -1097,12 +1386,22 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
     this.retryScheduler.emitStatus()
   }
 
+  /**
+   * 将本地附件上传到当前同步服务。
+   * @param docId 附件所在的本地文档。
+   * @param digestOrMd5 附件的内容摘要。
+   * @param contentType 附件内容类型。
+   * @returns 上传完成后结束的 Promise。
+   * @throws 订阅暂停、附件缺失或请求失败时抛出错误。
+   */
   private async uploadAttachmentDirect(
     docId: string,
     digestOrMd5: string,
     contentType: string
   ): Promise<void> {
+    if (this.state === 'subscription-required') throw new Error(SUBSCRIPTION_PAUSED_MESSAGE)
     if (!this.config?.token) throw new Error('Missing sync token')
+    const socket = this.ws
     const base = this.getHttpBase()
     const data = this.db.getAttachment(docId)
     if (!data) throw new Error(`Missing local attachment blob: ${docId}`)
@@ -1119,6 +1418,7 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
         body: Buffer.from(data)
       })
       if (!resp.ok) {
+        await this.checkAttachmentSubscription(resp, socket)
         const err = new Error(`Attachment upload failed: ${resp.status}`)
         ;(err as any).status = resp.status
         throw err
@@ -1184,8 +1484,17 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
     this.retryScheduler.emitStatus()
   }
 
+  /**
+   * 下载当前同步服务上的附件并写入本地文档。
+   * @param docId 附件关联的本地文档。
+   * @param digestOrMd5 远端附件的内容摘要。
+   * @returns 附件下载并保存后结束的 Promise。
+   * @throws 订阅暂停、请求失败或本地保存失败时抛出错误。
+   */
   private async downloadAttachmentDirect(docId: string, digestOrMd5?: string): Promise<void> {
+    if (this.state === 'subscription-required') throw new Error(SUBSCRIPTION_PAUSED_MESSAGE)
     if (!this.config?.token) throw new Error('Missing sync token')
+    const socket = this.ws
     const base = this.getHttpBase()
     const digest = digestOrMd5 ? this.normalizeDigest(digestOrMd5) : ''
     if (!digest) return
@@ -1194,6 +1503,7 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
         headers: { Authorization: `Bearer ${this.config.token}` }
       })
       if (!resp.ok) {
+        await this.checkAttachmentSubscription(resp, socket)
         const err = new Error(`Attachment download failed: ${resp.status}`)
         ;(err as any).status = resp.status
         throw err
@@ -1238,7 +1548,17 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
     }
   }
 
-  private handleRemoteChange(change: FullChangeEntry): void {
+  /**
+   * 应用服务端推送的单条实时文档变更；旧协议分批拉取未完成前先排队等待整批提交。
+   * @param change 服务端下发的实时文档变更。
+   * @returns 是否已成功应用或入队；本地写入异常时关闭当前连接并返回 `false`。
+   */
+  private handleRemoteChange(change: FullChangeEntry): boolean {
+    // 分批拉取尚未提交检查点时暂存实时变更，防止提前推进 remotePullSeq 导致未应用批次被跳过。
+    if (this.pullBatchInProgress) {
+      this.pendingRemoteChanges.push(change)
+      return true
+    }
     try {
       this.db.applyRemoteChange({
         docId: change.docId,
@@ -1261,8 +1581,12 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
         this.emit('pull', [change.doc])
       }
       this.downloadMissingDocumentAttachments([change])
+      return true
     } catch (err) {
       console.error('[SyncClient] 应用实时变更失败:', change.docId, err)
+      // 本地写入失败后关闭当前连接，避免后续更高序号消息越过失败项提交检查点。
+      this.ws?.close()
+      return false
     }
   }
 
@@ -1285,14 +1609,24 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
     this.send({ type: 'get_checkpoint', checkpointId: this.checkpointId })
   }
 
+  /**
+   * 合并远端进度，优先续传本机已经持久化的分页会话。
+   * @param remote 当前设备在服务端保存的进度。
+   * @returns 无返回值。
+   */
   private handleRemoteCheckpoint(remote?: RemoteCheckpointPayload): void {
     if (this.checkpointLoadedFromRemote) return
     this.checkpointLoadedFromRemote = true
 
     if (remote?.id) {
-      const remotePullSeq = this.safeSeq(remote.remotePullSeq ?? remote.lastSeq)
-      const remotePushSeq = this.safeSeq(remote.localPushSeq)
-      if (remotePullSeq > 0 && remotePullSeq < this.checkpoint.remotePullSeq) {
+      // 入站校验已将旧格式序号规范化为安全整数。
+      const remotePullSeq = remote.remotePullSeq ?? remote.lastSeq ?? 0
+      const remotePushSeq = remote.localPushSeq ?? 0
+      if (
+        !this.checkpoint.page &&
+        remotePullSeq > 0 &&
+        remotePullSeq < this.checkpoint.remotePullSeq
+      ) {
         this.checkpoint = { ...this.checkpoint, remotePullSeq }
       }
       if (remotePushSeq > 0 && remotePushSeq < this.checkpoint.localPushSeq) {
@@ -1345,15 +1679,6 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
     return `ztools-${crypto.createHash('sha1').update(input).digest('hex')}`
   }
 
-  private safeSeq(value: unknown): number {
-    if (typeof value === 'number' && Number.isFinite(value)) return Math.max(0, Math.floor(value))
-    if (typeof value === 'string') {
-      const parsed = parseInt(value, 10)
-      return Number.isFinite(parsed) ? Math.max(0, parsed) : 0
-    }
-    return 0
-  }
-
   /**
    * 判断文档是否属于账号同步白名单。
    * @param docId 待检查的文档 ID。
@@ -1385,22 +1710,58 @@ export class SyncClient extends EventEmitter implements ISyncEngine {
   }
 
   /**
-   * 在同步仍启用且认证未被阻断时按指数退避调度重连。
+   * 在同步仍启用且认证或订阅未被阻断时按指数退避调度重连。
    * @returns 无返回值。
    */
   private scheduleReconnect(): void {
-    if (!this.config?.enabled || this.authReconnectBlocked) return
+    if (
+      !this.config?.enabled ||
+      this.authReconnectBlocked ||
+      this.state === 'subscription-required'
+    )
+      return
 
-    this.reconnectTimer = setTimeout(() => {
-      console.log(`[SyncClient] 重连中 (delay: ${this.reconnectDelay}ms)`)
-      this.connect()
-    }, this.reconnectDelay)
+    this.reconnectTimer = setTimeout(
+      () => {
+        console.log(`[SyncClient] 重连中 (delay: ${this.reconnectDelay}ms)`)
+        this.connect()
+      },
+      this.reconnectDelay + Math.floor((Math.random() * this.reconnectDelay) / 4)
+    )
 
     // 指数退避
-    if (this.reconnectDelay < 60000) {
-      this.reconnectDelay *= 2
-    } else {
-      this.reconnectDelay = 60000 + Math.floor(60000 * Math.random())
+    this.reconnectDelay = Math.min(60000, this.reconnectDelay * 2)
+  }
+
+  /**
+   * 暂停同步及重连，保留会话、未确认的推送和附件重试任务。
+   * @returns 无返回值。
+   */
+  private pauseForSubscription(): void {
+    if (!this.config?.enabled || this.state === 'subscription-required') return
+    if (this.checkpoint.push?.inProgress) {
+      this.checkpoint = this.checkpointStore.failPush(this.checkpoint, SUBSCRIPTION_PAUSED_MESSAGE)
+    }
+    this.failCurrentPushTask(SUBSCRIPTION_PAUSED_MESSAGE)
+    this.retryScheduler.stop()
+    this.disconnect(false)
+    this.setState('subscription-required')
+  }
+
+  /**
+   * 处理当前官方连接的附件订阅拒绝，忽略此前连接迟到的响应。
+   * @param response 附件接口响应。
+   * @param socket 发送请求时的同步连接。
+   * @returns 完成拒绝处理后的 Promise。
+   */
+  private async checkAttachmentSubscription(
+    response: Response,
+    socket: WebSocket | null
+  ): Promise<void> {
+    if (response.status !== 402 || !this.usesOfficialSubscription()) return
+    const body = await response.json().catch(() => null)
+    if (body?.code === SYNC_SUBSCRIPTION_REQUIRED && socket !== null && this.ws === socket) {
+      this.pauseForSubscription()
     }
   }
 

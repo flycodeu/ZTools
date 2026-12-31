@@ -1,4 +1,4 @@
-import { app, clipboard, dialog, ipcMain, type BrowserWindow } from 'electron'
+import { app, dialog, ipcMain, type BrowserWindow } from 'electron'
 import path from 'node:path'
 import fs from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
@@ -155,10 +155,8 @@ export function initTwoFactor(
       if (request.action === 'copy') {
         const account = vault.accounts.find((a) => a.id === request.id)
         if (!account) return { error: '账号不存在' }
-        // 以点击时的周期为准，暂停宿主剪贴板历史采集。
-        const code = generateTotp(account.totp, Date.now())
-        clipboardManager.temporaryCancelWatch()
-        clipboard.writeText(code)
+        // 以点击时的周期为准，排除本次验证码回写。
+        clipboardManager.writeSensitiveText(generateTotp(account.totp, Date.now()))
         return { message: '已复制' }
       }
       if (request.action !== 'list') {

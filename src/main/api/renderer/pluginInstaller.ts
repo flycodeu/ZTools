@@ -33,6 +33,8 @@ import {
   requestPluginMarket
 } from './pluginMarketConfig'
 import { getPluginsPath } from '../../core/appData/appDataPaths'
+import { invalidatePluginManifest } from '../../core/pluginManifestCache'
+import { extractPluginZip } from '../../core/pluginZipExtraction'
 import { bindMarketInstallHistory } from '../../core/storage/marketInstallHistory'
 
 /** 插件的本地安装目录 */
@@ -219,7 +221,9 @@ export class PluginInstallerAPI {
   public async installPluginFromPath(filePath: string): Promise<any> {
     try {
       const { config, isZpx } = await this.readPluginJson(filePath)
-      return await this.installFromPackageFile(filePath, isZpx, config)
+      return await this.installFromPackageFile(filePath, isZpx, config, {
+        installedFrom: 'local'
+      })
     } catch (error: unknown) {
       console.error('[Plugins] 安装插件失败:', error)
       return { success: false, error: error instanceof Error ? error.message : '安装失败' }
@@ -319,6 +323,7 @@ export class PluginInstallerAPI {
       console.log(`[Plugins] 市场插件格式: ${isZpx ? 'ZPX' : 'ZIP（兼容）'}`)
 
       const result = await this.installFromPackageFile(tempFilePath, isZpx, marketConfig, {
+        installedFrom: 'market',
         // 市场返回的来源类型由服务端维护，优先于插件包内可被用户修改的字段。
         sourceType: plugin?.sourceType === 'closed_source' ? 'closed_source' : 'open_source'
       })
@@ -529,7 +534,7 @@ export class PluginInstallerAPI {
       } catch {
         // 清理临时文件
         await fs.rm(tempDir, { recursive: true, force: true })
-        return { success: false, error: '这不是一个有效的 ZTools 插件包（缺少 plugin.json）' }
+        return { success: false, error: '这不是一个有效的插件包（缺少 plugin.json）' }
       }
 
       // 7. 读取并验证 plugin.json
@@ -564,6 +569,9 @@ export class PluginInstallerAPI {
 
       if (existingIndex !== -1) {
         console.log('[Plugins] 插件已存在，执行覆盖安装:', pluginName)
+        // 旧记录可能指向版本化归档，失效时使用它实际登记的路径。
+        const previousPath = existingPlugins[existingIndex]?.path
+        if (previousPath) invalidatePluginManifest(previousPath)
 
         // 终止正在运行的插件
         try {
@@ -588,6 +596,7 @@ export class PluginInstallerAPI {
       // 9. 移动到插件目录
       await fs.mkdir(PLUGIN_DIR, { recursive: true })
       await fs.rename(packageDir, targetPath)
+      invalidatePluginManifest(targetPath)
 
       console.log('[Plugins] 插件已安装到:', targetPath)
 
@@ -880,6 +889,8 @@ export class PluginInstallerAPI {
         isAsarFile ? 'asar' : 'directory'
       )
       this.deps.writeInstalledPlugins([...existingPlugins, pluginInfo])
+      // 同步落盘的实体重新登记后，运行时应以当前清单声明为准。
+      invalidatePluginManifest(resolved)
       try {
         this.logInstalledFeatures(pluginConfig)
         this.deps.notifyPluginsChanged()
@@ -941,7 +952,7 @@ export class PluginInstallerAPI {
         stagedUnpackedPath = prepared.unpackedPath
       } else {
         stagedDirectoryPath = path.join(workDir, 'plugin')
-        new AdmZip(filePath).extractAllTo(stagedDirectoryPath, true)
+        await extractPluginZip(filePath, stagedDirectoryPath)
         authoritativeConfig = JSON.parse(
           await fs.readFile(path.join(stagedDirectoryPath, 'plugin.json'), 'utf-8')
         )
@@ -994,6 +1005,9 @@ export class PluginInstallerAPI {
 
       this.deps.writeInstalledPlugins(nextPlugins)
       registryCommitted = true
+      // 切换后重新读取新旧路径的声明，覆盖 ZIP 在同一路径升级的情况。
+      invalidatePluginManifest(pluginPath)
+      if (previousPlugin?.path) invalidatePluginManifest(previousPlugin.path)
       const warnings: string[] = []
       // 注册切换后刷新仍保存物理路径的兼容数据。
       if (previousPlugin?.path && previousPlugin.path !== pluginPath) {
@@ -1027,6 +1041,8 @@ export class PluginInstallerAPI {
           await this.rollbackPublishedPackage(publishedPath, publishedKind, directoryBackupPath)
         } catch (rollbackError) {
           console.error('[Plugins] 清理安装失败后的新实体失败:', rollbackError)
+        } finally {
+          invalidatePluginManifest(publishedPath)
         }
       }
       console.error('[Plugins] 安装插件失败:', error)

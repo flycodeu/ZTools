@@ -7,16 +7,16 @@ export const UPSTREAM_REPO = 'ZTools'
 
 export const FORK_OWNER = 'flycodeu'
 export const FORK_REPO = 'ZTools'
-export const FORK_GITHUB_REPOSITORY_URL = `https://github.com/${FORK_OWNER}/${FORK_REPO}`
-export const FORK_GITHUB_RELEASES_URL = `${FORK_GITHUB_REPOSITORY_URL}/releases`
+const FORK_GITHUB_REPOSITORY_URL = `https://github.com/${FORK_OWNER}/${FORK_REPO}`
+const FORK_GITHUB_RELEASES_URL = `${FORK_GITHUB_REPOSITORY_URL}/releases`
 export const FORK_GITHUB_LATEST_RELEASE_URL = `${FORK_GITHUB_RELEASES_URL}/latest`
 
 /**
  * 当前 fork 仓库所基于的上游官方基线信息，用于过滤旧版本误报并计算合并影响。
  */
 export const FORK_UPSTREAM_BASE = {
-  version: '3.3.0',
-  commit: 'f2411274',
+  version: '5.0.0-beta.1',
+  commit: '27d9268e',
   repo: `${UPSTREAM_OWNER}/${UPSTREAM_REPO}`
 } as const
 

@@ -45,7 +45,8 @@ for (const packaged of [false, true]) {
 
       // 启动源码 Electron，而非打包应用，避免触碰真实用户数据。
       electronApp = await electron.launch({
-        args: [projectRoot],
+        // 在 1:1 缩放下校验 runner 请求的 900 × 600 整数尺寸。
+        args: [projectRoot, '--force-device-scale-factor=1'],
         cwd: projectRoot,
         env: {
           ...Object.fromEntries(

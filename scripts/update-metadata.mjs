@@ -2,8 +2,6 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import path from 'path'
 import yaml from 'yaml'
 
-/* eslint-disable @typescript-eslint/explicit-function-return-type */
-
 /**
  * 读取并解析 electron-builder 生成的更新元数据。
  * @param {string} metadataPath 更新元数据文件路径。

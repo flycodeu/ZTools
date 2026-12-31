@@ -15,6 +15,7 @@ interface DetachedWindowLayoutSnapshot {
   windowHeight: number
   minimumHeight: number
   pluginBounds: Electron.Rectangle | null
+  displayId: number
 }
 
 /**
@@ -102,12 +103,12 @@ async function readMainWindowLayout(
 /**
  * 读取当前分离窗口及其插件 WebContentsView 的布局快照。
  * @param electronApp 当前隔离 Electron 应用实例。
- * @returns 分离窗口高度和插件视图边界；窗口尚未创建时返回 null。
+ * @returns 分离窗口高度、插件视图边界和所在显示器；窗口尚未创建时返回 null。
  */
 async function readDetachedWindowLayout(
   electronApp: ElectronApplication
 ): Promise<DetachedWindowLayoutSnapshot | null> {
-  return await electronApp.evaluate(({ BrowserWindow }) => {
+  return await electronApp.evaluate(({ BrowserWindow, screen }) => {
     const detachedWindow = BrowserWindow.getAllWindows().find((window) =>
       window.webContents.getURL().includes('detached-titlebar.html')
     )
@@ -117,7 +118,8 @@ async function readDetachedWindowLayout(
     return {
       windowHeight: detachedWindow.getContentBounds().height,
       minimumHeight: detachedWindow.getMinimumSize()[1],
-      pluginBounds: pluginView?.getBounds() || null
+      pluginBounds: pluginView?.getBounds() || null,
+      displayId: screen.getDisplayMatching(detachedWindow.getBounds()).id
     }
   })
 }
@@ -125,6 +127,8 @@ async function readDetachedWindowLayout(
 test('紧凑顶部栏同时作用于搜索页和插件页并可持久化', async ({
   browserName: _browserName
 }, testInfo) => {
+  // 用例包含两次冷启动，分别等待系统应用索引和窗口恢复。
+  test.setTimeout(60_000)
   const dataRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'ztools-compact-header-'))
   const legacyRoot = path.join(dataRoot, 'legacy')
   const settingsScreenshotPath = testInfo.outputPath('compact-header-setting.png')
@@ -144,6 +148,9 @@ test('紧凑顶部栏同时作用于搜索页和插件页并可持久化', async
     // 首次启动应保持标准顶部栏，避免改变历史用户默认布局。
     await expect(searchInput).toBeVisible()
     await expect(searchBox).toHaveCSS('height', '58px')
+    const host = await electronApp.browserWindow(page)
+    await expect.poll(() => host.evaluate((win) => win.isVisible() && win.isFocused())).toBe(true)
+    await expect(searchInput).toBeFocused()
 
     // 进入通用设置并等待正文稳定内容出现。
     await searchInput.fill('通用设置')
@@ -151,7 +158,7 @@ test('紧凑顶部栏同时作用于搜索页和插件页并可持久化', async
       .locator('.app-item, .list-item')
       .filter({ hasText: '通用设置' })
       .first()
-    await expect(settingsResult).toBeVisible()
+    await expect(settingsResult).toBeVisible({ timeout: 15_000 })
     await settingsResult.click()
     await expect
       .poll(() => readSettingsText(electronApp!), { timeout: 15_000 })
@@ -163,13 +170,14 @@ test('紧凑顶部栏同时作用于搜索页和插件页并可持久化', async
     // 通过真实设置控件切换，确保 Vue 保存和内部 IPC 链路同时生效。
     const checked = await executeInSettings(
       electronApp,
-      `(() => {
+      `(async () => {
         const item = Array.from(document.querySelectorAll('.setting-item'))
           .find((element) => element.textContent?.includes('紧凑顶部栏'))
-        const input = item?.querySelector('input[type="checkbox"]')
-        if (!(input instanceof HTMLInputElement)) throw new Error('未找到紧凑顶部栏开关')
-        input.click()
-        return input.checked
+        const toggle = item?.querySelector('[role="switch"]')
+        if (!(toggle instanceof HTMLButtonElement)) throw new Error('未找到紧凑顶部栏开关')
+        toggle.click()
+        await new Promise((resolve) => requestAnimationFrame(resolve))
+        return toggle.getAttribute('aria-checked') === 'true'
       })()`
     )
     expect(checked).toBe(true)
@@ -294,10 +302,31 @@ test('紧凑顶部栏同时作用于搜索页和插件页并可持久化', async
       .first()
     await expect(detachedSettingsResult).toBeVisible()
     await detachedSettingsResult.click()
+    // 缓存页面在离开后仍能返回正文，需等待它重新挂载到当前宿主再跨屏分离。
+    await expect
+      .poll(async () => (await readMainWindowLayout(electronApp!)).pluginBounds?.height ?? 0)
+      .toBeGreaterThan(0)
     await expect
       .poll(() => readSettingsText(electronApp!), { timeout: 15_000 })
       .toContain('紧凑顶部栏')
-    expect(await page.evaluate(() => window.ztools.detachPlugin())).toMatchObject({
+
+    // 多屏时让主窗口留在主屏，并在测试进程中把鼠标坐标设到副屏。
+    const cursorDisplayId = await electronApp.evaluate(({ BrowserWindow, screen }) => {
+      const primary = screen.getPrimaryDisplay()
+      const display = screen.getAllDisplays().find(({ id }) => id !== primary.id) ?? primary
+      if (display.id !== primary.id) {
+        const mainWindow = BrowserWindow.getAllWindows().find((win) => win.getTitle() === 'ZTools')!
+        mainWindow.setPosition(primary.workArea.x, primary.workArea.y)
+      }
+      const { x, y, width, height } = display.workArea
+      screen.getCursorScreenPoint = () => ({
+        x: x + Math.floor(width / 2),
+        y: y + Math.floor(height / 2)
+      })
+      return display.id
+    })
+    const detached = await page.evaluate(() => window.ztools.detachPlugin())
+    expect(detached, JSON.stringify(detached)).toMatchObject({
       success: true
     })
     await expect
@@ -315,6 +344,7 @@ test('紧凑顶部栏同时作用于搜索页和插件页并可持久化', async
     await expect(detachedTitlebar).toHaveCSS('height', '40px')
     await expect(detachedPage!.locator('.logo-container')).toHaveCSS('height', '30px')
     const compactDetachedLayout = await readDetachedWindowLayout(electronApp)
+    expect(compactDetachedLayout?.displayId).toBe(cursorDisplayId)
     expect(compactDetachedLayout?.minimumHeight).toBe(40)
     expect(compactDetachedLayout?.pluginBounds?.y).toBe(40)
 

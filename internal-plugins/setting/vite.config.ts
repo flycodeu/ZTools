@@ -1,6 +1,6 @@
+import tailwindcss from '@tailwindcss/vite'
 import vue from '@vitejs/plugin-vue'
 import { defineConfig } from 'vite'
-import UnoCSS from 'unocss/vite'
 import { fileURLToPath, URL } from 'node:url'
 
 const officialSyncServerUrl =
@@ -20,7 +20,7 @@ export default defineConfig({
   },
   plugins: [
     vue(),
-    UnoCSS(),
+    tailwindcss(),
     {
       name: 'configure-response-headers',
       configureServer: (server) => {
@@ -36,9 +36,21 @@ export default defineConfig({
     }
   ],
   resolve: {
+    dedupe: [
+      'vue',
+      'reka-ui',
+      'lucide-vue-next',
+      '@vueuse/core',
+      '@tanstack/vue-virtual',
+      'vue-json-pretty',
+      'class-variance-authority',
+      'vue-draggable-plus',
+      'zod'
+    ],
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
-      '@shared': fileURLToPath(new URL('../../src/shared', import.meta.url))
+      '@shared': fileURLToPath(new URL('../../src/shared', import.meta.url)),
+      '@ui': fileURLToPath(new URL('../../src/ui', import.meta.url))
     }
   }
 })

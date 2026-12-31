@@ -78,7 +78,7 @@ test('超级面板按共用的隐藏期限独立回收，重新触发后可执�
      * 通过正常的鼠标触发链取得面板，等待固定指令确实交付。
      * @returns 当前可见并已完成渲染的面板页面。
      */
-    async function openPanel() {
+    async function openPanel(): Promise<import('@playwright/test').Page> {
       await app.evaluate(() => (globalThis as any).__triggerPanel())
       await expect
         .poll(() =>

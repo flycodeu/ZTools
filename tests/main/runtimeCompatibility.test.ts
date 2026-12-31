@@ -6,8 +6,9 @@ import {
 } from '../../src/main/runtimeCompatibility'
 
 describe('checkRuntimeCompatibility', () => {
-  it('uses the GitHub latest Release page for blocked runtime migration', () => {
-    expect(FULL_INSTALL_RELEASE_URL).toBe('https://github.com/ZToolsCenter/ZTools/releases/latest')
+  it('keeps local plugins when a Windows runtime mismatch requires a full install', () => {
+    const owner = process.platform === 'win32' ? 'flycodeu' : 'ZToolsCenter'
+    expect(FULL_INSTALL_RELEASE_URL).toBe(`https://github.com/${owner}/ZTools/releases/latest`)
   })
 
   it.each(['win32', 'darwin'] as const)(

@@ -128,7 +128,7 @@ test('高级 API 权限：设置页审批、实体采纳与授权管理', async 
     const checkedCount = await executeInSettings(
       electronApp,
       `
-      document.querySelectorAll('.api-pill input:checked').length
+      document.querySelectorAll('.api-pill [role="checkbox"][aria-checked="true"]').length
     `
     )
     expect(checkedCount).toBe(2)
@@ -136,8 +136,8 @@ test('高级 API 权限：设置页审批、实体采纳与授权管理', async 
       electronApp,
       `
       (() => {
-        const checkbox = document.querySelector('.api-pill input[value="internal:db-put"]')
-        if (!(checkbox instanceof HTMLInputElement)) throw new Error('未找到待取消的申请项')
+        const checkbox = document.querySelector('.api-pill [role="checkbox"][aria-label="internal:db-put"]')
+        if (!(checkbox instanceof HTMLElement)) throw new Error('未找到待取消的申请项')
         checkbox.click()
       })()
     `
@@ -156,7 +156,7 @@ test('高级 API 权限：设置页审批、实体采纳与授权管理', async 
       electronApp,
       `
       (() => {
-        const button = Array.from(document.querySelectorAll('.dialog-overlay button'))
+        const button = Array.from(document.querySelectorAll('[role="alertdialog"] button, [role="dialog"] button'))
           .find((item) => item.textContent?.trim() === '已知风险，批准')
         if (!(button instanceof HTMLButtonElement)) throw new Error('未找到批准确认按钮')
         button.click()
@@ -256,7 +256,7 @@ test('高级 API 权限：设置页审批、实体采纳与授权管理', async 
         const card = [...document.querySelectorAll('[data-testid="permission-grant-card"]')]
           .find((item) => item.textContent?.includes('e2e-demo-sync'))
         const toggle = card?.querySelector('[data-testid="grant-toggle"]')
-        if (!(toggle instanceof HTMLInputElement)) throw new Error('未找到授权开关')
+        if (!(toggle instanceof HTMLElement)) throw new Error('未找到授权开关')
         toggle.click()
       })()
     `
@@ -285,7 +285,7 @@ test('高级 API 权限：设置页审批、实体采纳与授权管理', async 
         const card = [...document.querySelectorAll('[data-testid="permission-grant-card"]')]
           .find((item) => item.textContent?.includes('e2e-demo-sync'))
         const toggle = card?.querySelector('[data-testid="grant-toggle"]')
-        if (!(toggle instanceof HTMLInputElement)) throw new Error('未找到授权开关')
+        if (!(toggle instanceof HTMLElement)) throw new Error('未找到授权开关')
         toggle.click()
       })()
     `
@@ -344,6 +344,68 @@ test('高级 API 权限：设置页审批、实体采纳与授权管理', async 
         ?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
     `
     )
+    // 验证 ZDialog 内的跨窗 ZMultiSelect 可展开、勾选选项并安全收起，不误关闭外层弹窗。
+    await executeInSettings(
+      electronApp,
+      `
+      (() => {
+        const trigger = document.querySelector('[role="dialog"] [role="combobox"]')
+        if (!(trigger instanceof HTMLElement)) throw new Error('未找到手动授权多选触发器')
+        trigger.click()
+      })()
+    `
+    )
+    await expect
+      .poll(
+        () =>
+          electronApp!.evaluate(async ({ BrowserWindow }) => {
+            const win = BrowserWindow.getAllWindows().find(
+              (item) =>
+                !item.isDestroyed() &&
+                item.isVisible() &&
+                item.webContents.getURL().includes('floating-overlay.html')
+            )
+            if (!win) return false
+            return win.webContents.executeJavaScript(`(() => {
+              const option = [...document.querySelectorAll('[role="option"]')].find((item) =>
+                item.textContent?.includes('internal:db-get')
+              )
+              if (!(option instanceof HTMLElement)) return false
+              // 首次打开时焦点应落在可用选项，方向键无需先点一次列表。
+              if (!document.activeElement?.matches('[role="option"]:not([data-disabled])')) return false
+              // 权限标识在独立浮层中也应沿用触发器的等宽字体。
+              const label = option.querySelector('.font-mono')
+              if (!label || !getComputedStyle(label).fontFamily.includes('monospace')) return false
+              option.click()
+              window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+              return true
+            })()`)
+          }),
+        { timeout: 5_000 }
+      )
+      .toBe(true)
+    await expect
+      .poll(
+        () =>
+          electronApp!.evaluate(({ BrowserWindow }) =>
+            BrowserWindow.getAllWindows().some(
+              (item) =>
+                !item.isDestroyed() &&
+                item.isVisible() &&
+                item.webContents.getURL().includes('floating-overlay.html')
+            )
+          ),
+        { timeout: 5_000 }
+      )
+      .toBe(false)
+    await expect
+      .poll(() =>
+        executeInSettings(
+          electronApp,
+          `Boolean(document.querySelector('[role="dialog"]')?.textContent?.includes('internal:db-get'))`
+        )
+      )
+      .toBe(true)
     await executeInSettings(
       electronApp,
       `
@@ -353,7 +415,7 @@ test('高级 API 权限：设置页审批、实体采纳与授权管理', async 
         input.value = 'e2e-full-plugin'
         input.dispatchEvent(new Event('input', { bubbles: true }))
         const toggle = document.querySelector('[data-testid="manual-full-access"]')
-        if (!(toggle instanceof HTMLInputElement)) throw new Error('未找到完全授权开关')
+        if (!(toggle instanceof HTMLElement)) throw new Error('未找到完全授权开关')
         toggle.click()
       })()
     `
@@ -370,7 +432,7 @@ test('高级 API 权限：设置页审批、实体采纳与授权管理', async 
       electronApp,
       `
       (() => {
-        const button = Array.from(document.querySelectorAll('.dialog-overlay button'))
+        const button = Array.from(document.querySelectorAll('[role="alertdialog"] button, [role="dialog"] button'))
           .find((item) => item.textContent?.trim() === '已知风险，继续授权')
         if (!(button instanceof HTMLButtonElement)) throw new Error('未找到授权确认按钮')
         button.click()
@@ -501,7 +563,7 @@ test('高级 API 权限：设置页审批、实体采纳与授权管理', async 
       electronApp,
       `
       (() => {
-        const button = Array.from(document.querySelectorAll('.dialog-overlay button'))
+        const button = Array.from(document.querySelectorAll('[role="alertdialog"] button, [role="dialog"] button'))
           .find((item) => item.textContent?.trim() === '移除')
         if (!(button instanceof HTMLButtonElement)) throw new Error('未找到移除确认按钮')
         button.click()
@@ -544,6 +606,7 @@ test('插件申请高级 API 时立即弹出授权窗口并可部分批准', asy
   const dataRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'ztools-internal-api-popup-'))
   const legacyRoot = path.join(dataRoot, 'legacy')
   const pluginDir = path.join(dataRoot, 'plugins', 'e2e-popup-plugin')
+  const displayName = process.env.ZTOOLS_E2E_DISPLAY_NAME
   let electronApp: ElectronApplication | null = null
 
   await fs.mkdir(legacyRoot, { recursive: true })
@@ -615,7 +678,9 @@ test('插件申请高级 API 时立即弹出授权窗口并可部分批准', asy
   try {
     // 使用隔离数据目录启动，避免读写真实 ~/.ztools。
     electronApp = await electron.launch({
-      args: [projectRoot],
+      args: displayName
+        ? ['-r', path.join(__dirname, 'fixtures/background-display.cjs'), projectRoot]
+        : [projectRoot],
       cwd: projectRoot,
       env: {
         ...Object.fromEntries(
@@ -631,6 +696,7 @@ test('插件申请高级 API 时立即弹出授权窗口并可部分批准', asy
     })
 
     await openSettingsPlugin(electronApp)
+    const mainWindow = await electronApp.browserWindow(await electronApp.firstWindow())
 
     // 采纳演示插件并从设置插件内启动它（启动后设置视图会被替换）。
     const adoptResult = await executeInSettings(
@@ -652,7 +718,7 @@ test('插件申请高级 API 时立即弹出授权窗口并可部分批准', asy
     )
 
     // 等待插件页面发起申请并弹出授权窗口。
-    const pluginContents = await waitForPluginContents(electronApp, 'e2e-popup-plugin')
+    const pluginContents = await waitForPluginContents(electronApp, '/e2e-popup-plugin/index.html')
     await expect
       .poll(
         async () =>
@@ -664,11 +730,98 @@ test('插件申请高级 API 时立即弹出授权窗口并可部分批准', asy
       .toBe('pending')
 
     const popupContents = await waitForPopup(electronApp)
+    // 同时覆盖立即返回的旧接口和等待本次授权结果的新接口。
+    await pluginContents.executeJavaScript(`
+      void window.ztools.requestInternalApiPermissionsAndWait(
+        ['internal:db-get', 'internal:db-put'], 'E2E 等待审批结果'
+      ).then((result) => { window.reviewResult = result })
+    `)
+    await expect
+      .poll(() => popupContents.executeJavaScript('document.body.innerText'))
+      .toContain('E2E 等待审批结果')
     const popupText = await popupContents.executeJavaScript('document.body.innerText')
     expect(popupText).toContain('e2e-popup-plugin')
     expect(popupText).toContain('internal:db-get')
     expect(popupText).toContain('internal:db-put')
-    expect(popupText).toContain('E2E 弹窗授权验证')
+    expect(await pluginContents.executeJavaScript('window.reviewResult ?? null')).toBeNull()
+
+    const mainId = await mainWindow.evaluate((window) => window.id)
+    /**
+     * 读取可见宿主和授权弹窗的屏幕位置与焦点。
+     * @returns 当前可见窗口的原生状态。
+     */
+    const readVisibleWindows = (): Promise<
+      Array<{
+        id: number
+        parentId: number | null
+        modal: boolean
+        bounds: Electron.Rectangle
+        display: Electron.Display
+        focused: boolean
+      }>
+    > =>
+      electronApp!.evaluate(
+        ({ BrowserWindow, screen }, { mainId, marker }) =>
+          BrowserWindow.getAllWindows()
+            .filter(
+              (window) =>
+                window.isVisible() &&
+                (window.id === mainId || window.webContents.getURL().includes(marker))
+            )
+            .map((window) => {
+              const bounds = window.getBounds()
+              return {
+                id: window.id,
+                parentId: window.getParentWindow()?.id ?? null,
+                modal: window.isModal(),
+                bounds,
+                display: screen.getDisplayMatching(bounds),
+                focused: window.isFocused()
+              }
+            }),
+        { mainId, marker: POPUP_URL_MARKER }
+      )
+    await expect.poll(readVisibleWindows, { timeout: 10_000 }).toHaveLength(2)
+    const windows = await readVisibleWindows()
+    expect(windows.find((window) => window.id !== mainId)).toMatchObject({
+      parentId: mainId,
+      modal: true
+    })
+    if (displayName) {
+      for (const { bounds, display, focused } of windows) {
+        expect(display.label).toBe(displayName)
+        expect(bounds.x).toBeGreaterThanOrEqual(display.bounds.x)
+        expect(bounds.y).toBeGreaterThanOrEqual(display.bounds.y)
+        expect(bounds.x + bounds.width).toBeLessThanOrEqual(display.bounds.x + display.bounds.width)
+        expect(bounds.y + bounds.height).toBeLessThanOrEqual(
+          display.bounds.y + display.bounds.height
+        )
+        expect(focused).toBe(false)
+      }
+    }
+
+    /**
+     * 在隔离实例中触发主窗口失焦，执行产品的自动隐藏逻辑。
+     * @returns 该次失焦后主窗口是否可见。
+     */
+    const blurMainWindow = (): Promise<boolean> =>
+      mainWindow.evaluate((window) => {
+        // 临时关闭 E2E 的默认失焦保护，仅让这一条合成事件走产品逻辑。
+        const e2eMode = process.env.ZTOOLS_E2E
+        delete process.env.ZTOOLS_E2E
+        try {
+          window.emit('blur')
+          return window.isVisible()
+        } finally {
+          if (e2eMode !== undefined) process.env.ZTOOLS_E2E = e2eMode
+        }
+      })
+
+    if (process.platform === 'darwin') {
+      // 等过常规 500ms 缓冲后再失焦，验证保护持续到用户关闭弹窗。
+      await new Promise((resolve) => setTimeout(resolve, 650))
+      expect(await blurMainWindow()).toBe(true)
+    }
 
     // 截取授权弹窗与插件页面（仅可见区域，直接以附件保存到测试输出目录）。
     await testInfo.attach('internal-api-request-popup', {
@@ -686,7 +839,7 @@ test('插件申请高级 API 时立即弹出授权窗口并可部分批准', asy
         await electronApp.evaluate(async ({ webContents }) => {
           const plugin = webContents
             .getAllWebContents()
-            .find((c) => c.getURL().includes('e2e-popup-plugin'))
+            .find((c) => c.getURL().includes('/e2e-popup-plugin/index.html'))
           return (await plugin.capturePage()).toPNG().toString('base64')
         }),
         'base64'
@@ -722,6 +875,14 @@ test('插件申请高级 API 时立即弹出授权窗口并可部分批准', asy
         timeout: 15_000
       })
       .toBe(true)
+    await expect
+      .poll(() => pluginContents.executeJavaScript('window.reviewResult'))
+      .toEqual({
+        success: true,
+        status: 'partial',
+        pluginName: 'e2e-popup-plugin',
+        grantedApis: ['internal:db-get']
+      })
 
     // 插件侧验证：部分授权生效，且按通道鉴权（db-get 可用、db-put 拒绝）。
     await expect
@@ -751,6 +912,44 @@ test('插件申请高级 API 时立即弹出授权窗口并可部分批准', asy
         { timeout: 15_000 }
       )
       .toBe('denied')
+
+    expect(
+      await pluginContents.executeJavaScript(
+        "window.ztools.requestInternalApiPermissionsAndWait(['internal:db-get'])"
+      )
+    ).toMatchObject({ success: true, status: 'granted', grantedApis: ['internal:db-get'] })
+
+    // 拒绝和稍后处理都会结束等待，结果保留申请中此前已经获批的通道。
+    for (const { action, status } of [
+      { action: 'reject', status: 'rejected' },
+      { action: 'later', status: 'pending' }
+    ]) {
+      await pluginContents.executeJavaScript(`
+        window.reviewResult = null
+        void window.ztools.requestInternalApiPermissionsAndWait(
+          ['internal:db-get', 'internal:db-put'], 'E2E ${action}'
+        ).then((result) => { window.reviewResult = result })
+      `)
+      const reviewPopup = await waitForPopup(electronApp)
+      await expect
+        .poll(() => reviewPopup.executeJavaScript('document.body.innerText'))
+        .toContain(`E2E ${action}`)
+      await reviewPopup.executeJavaScript(
+        `document.querySelector('[data-testid="popup-${action}"]').click()`
+      )
+      await expect
+        .poll(() => pluginContents.executeJavaScript('window.reviewResult'))
+        .toMatchObject({
+          success: true,
+          status,
+          grantedApis: ['internal:db-get']
+        })
+      await expect.poll(() => findPopupContents(electronApp)).toBeNull()
+    }
+    if (process.platform === 'darwin') {
+      expect(await mainWindow.evaluate((window) => window.isVisible())).toBe(true)
+      await expect.poll(blurMainWindow).toBe(false)
+    }
   } finally {
     // 始终关闭隔离 Electron，并清理本用例创建的临时数据目录。
     await electronApp?.close()

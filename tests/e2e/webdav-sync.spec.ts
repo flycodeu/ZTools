@@ -217,19 +217,16 @@ test('支持含 /dav/ 子路径的 WebDAV 模式并从私有部署报错快捷�
       electronApp,
       `document.querySelector('[data-testid="sync-mode-private"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true }))`
     )
+    // 新版确认框的遮罩与正文是兄弟节点，等待实际操作按钮挂载。
     await expect
-      .poll(() => readSettingsText(electronApp!), { timeout: 10_000 })
-      .toContain('切换同步服务')
-    await executeInSettings(
-      electronApp,
-      `(() => {
-        const btn = Array.from(document.querySelectorAll('.dialog-overlay button')).find(
-          (b) => b.textContent?.trim() === '切换到私有部署'
+      .poll(() =>
+        executeInSettings(
+          electronApp!,
+          `document.querySelector('[data-confirm-action]')?.textContent?.trim()`
         )
-        if (!(btn instanceof HTMLButtonElement)) throw new Error('未找到切换确认按钮')
-        btn.click()
-      })()`
-    )
+      )
+      .toBe('切换到私有部署')
+    await executeInSettings(electronApp, `document.querySelector('[data-confirm-action]').click()`)
     await expect
       .poll(() => readSettingsText(electronApp!), { timeout: 10_000 })
       .toContain('登录服务器')
@@ -266,7 +263,7 @@ test('支持含 /dav/ 子路径的 WebDAV 模式并从私有部署报错快捷�
     await executeInSettings(
       electronApp,
       `(() => {
-        const switchHintBtn = document.querySelector('.webdav-switch-hint-btn')
+        const switchHintBtn = document.querySelector('[data-testid="private-switch-webdav"]')
         if (!(switchHintBtn instanceof HTMLButtonElement)) {
           throw new Error('未显示“改用 WebDAV 模式”快捷引导按钮')
         }
@@ -277,6 +274,13 @@ test('支持含 /dav/ 子路径的 WebDAV 模式并从私有部署报错快捷�
     await expect
       .poll(() => readSettingsText(electronApp!), { timeout: 10_000 })
       .toContain('填入坚果云地址')
+    expect(await readSettingsText(electronApp)).not.toContain('使用 ZTools 官方同步服务')
+    expect(
+      await executeInSettings(
+        electronApp,
+        `document.querySelector('[data-testid="sync-mode-webdav"]')?.getAttribute('aria-selected')`
+      )
+    ).toBe('true')
 
     // 在 WebDAV 模式下测试连接、保存凭据并确认返回摘要中不包含明文密码。
     await executeInSettings(
@@ -291,9 +295,7 @@ test('支持含 /dav/ 子路径的 WebDAV 模式并从私有部署报错快捷�
         setInputValue(passInput, ${JSON.stringify(password)})
         await new Promise((r) => setTimeout(r, 50))
 
-        const testBtn = Array.from(document.querySelectorAll('button')).find((b) =>
-          b.textContent?.includes('测试连接')
-        )
+        const testBtn = document.querySelector('[data-testid="webdav-sync-test"]')
         if (!(testBtn instanceof HTMLButtonElement) || testBtn.disabled) {
           throw new Error('WebDAV 测试连接按钮仍处于禁用状态')
         }
@@ -332,14 +334,17 @@ test('支持含 /dav/ 子路径的 WebDAV 模式并从私有部署报错快捷�
       electronApp,
       `(async () => {
         await window.ztools.internal.dbPut('user-settings', { theme: 'dark', e2e: true })
-        const toggle = document.querySelector('.header-toggle input[type="checkbox"]')
-        if (!(toggle instanceof HTMLInputElement)) throw new Error('未找到同步总开关')
+        const toggle = document.querySelector('#sync-master-toggle[role="switch"]')
+        if (!(toggle instanceof HTMLButtonElement)) throw new Error('未找到同步总开关')
         toggle.click()
       })()`
     )
 
     await expect
       .poll(() => webdavServer.files.has('/dav/ZTools/manifest.json'), { timeout: 15_000 })
+      .toBe(true)
+    await expect
+      .poll(() => webdavServer.files.has('/dav/ZTools/docs/ZTOOLS/user-settings.json'))
       .toBe(true)
 
     await expect

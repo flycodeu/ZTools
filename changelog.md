@@ -1,3 +1,13 @@
+# 0.0.6
+
+- 合入官方 3.3.0、5.0.0-beta.1 及后续修复，更新搜索、超级面板、剪贴板和定时任务。
+- 保留 WebDAV 双向同步、私有部署和官方同步，支持坚果云子路径。官方订阅仅用于官方服务。
+- 保留我的源和官方源切换、更新提醒与合并影响分析，修复官方渠道回退选择。
+- 内置时间戳和 2FA，适配窗口回收、分离窗口及新版剪贴板，原有加密数据和备份格式保持不变。
+- 修复 Windows 首次启动后快速退出可能导致 2FA 无法解密的问题，避免跨屏切换紧凑标题栏时窗口变宽。
+
+---
+
 # 0.0.5
 
 ## 新功能 (Feat)
@@ -14,84 +24,83 @@
 
 ---
 
-# 3.3.0
+# 5.0.0-beta.1
 
 ## 新功能 (Feat)
 
-- 新增应用级「定时任务」，可按每天、每周、固定间隔或单次定时运行任意指令（包括关机、重启等系统指令），由主进程调度，不依赖插件保持运行；支持错过后补执行、立即运行和失败通知，任务仅保存在本机（Issue [#693](../../issues/693)）
-- 插件市场支持闭源插件，插件详情可区分开源与闭源插件；正式闭源插件禁止打开开发者工具，保护插件源码
-- 开源插件详情页新增跳转 GitHub 仓库的入口
-- AI 模型设置支持复制供应商配置
-- 插件详情新增「更新日志」，支持查看当前版本及历史版本的发布说明
-- 新增插件支付与支付记录 API，并提供由爱发电支持的支付窗口
-- 新增插件高级 API 权限管理，支持授权申请弹窗、按 API 部分批准，以及在设置页审批、手动授权、停用或撤销权限；插件可申请并查询自身授权状态（PR [#701](../../pull/701)，感谢 [@Particaly](https://github.com/Particaly) 的贡献 🎉）
-- 新增 `ztools.internal.adoptPluginEntity` 和 `ztools.internal.notifyPluginsChanged` 高级 API，供获授权插件登记插件目录中已有的插件并刷新插件列表与搜索索引
-- HTTP API 新增插件启动接口，支持按插件名称和功能 code 启动插件，并传递文本、图片、文件等启动参数（PR [#660](../../pull/660)，感谢 [@yunser](https://github.com/yunser) 的贡献 🎉）
-- 超级面板支持将固定项目拖入文件夹、从文件夹拖出及拖拽排序
-- 已安装插件的更新列表支持单独升级插件，升级按钮显示下载进度并支持取消下载
-- macOS 接入原生截图，支持选区编辑、标注和截图翻译；原生截图可调用已配置的 OCR 与翻译 Provider，并支持通过 OCR 行级坐标优化译文定位（PR [#688](../../pull/688)，感谢 [@Particaly](https://github.com/Particaly) 的贡献 🎉）
-- macOS 通用设置支持分别设置明亮和暗黑模式下的窗口背景色与不透明度，并可实时预览或恢复默认值
-- 通用设置新增「隐藏主窗口后节省模式」。开启后，主搜索窗口和超级面板分别从隐藏时开始计时，达到设定时间后释放窗口，下次唤出时重建。等待时间可调，默认 60 秒。主窗口内仍打开插件时会保留窗口
-- 账号设置新增「我的插件」，可跨设备查看从插件市场首次安装插件的记录，并在当前设备上批量安装兼容的插件
+- 新增 Linux 测试版，提供 x64 和 ARM64 的 `.deb` 安装包及 `.tar.gz` 便携包。发布页的「下载地址」可按架构直接下载
+- Linux 支持在 Wayland 会话下通过 XWayland 运行，可从托盘安装 GNOME 系统唤出快捷键，并在通用设置中开启开机自启。感谢 @lzjtugjc、@lzx8589561 和 @LightPolarisCN 的贡献。[PR #682](https://github.com/ZToolsCenter/ZTools/pull/682) · [PR #746](https://github.com/ZToolsCenter/ZTools/pull/746) · [PR #748](https://github.com/ZToolsCenter/ZTools/pull/748)
+- 定时任务支持五段式 Cron，可设置起止时间并预览接下来的运行时间。任务列表会显示「手动添加」或创建任务的插件名称
+- 新增插件定时任务 API。插件可经用户确认创建任务、查询和删除本插件的任务，并通过 `ztools.scheduledTasks.on` 接收触发回调。插件未打开时，ZTools 会在后台加载插件执行回调
+- 「我的插件」新增「合并本机插件」，可将本机已安装且符合条件的市场插件补录到账号安装记录
+- Windows 通用设置支持分别调整明亮和暗黑模式的窗口背景色及不透明度，可实时预览并恢复默认值
+- 新增 `ztools.requestInternalApiPermissionsAndWait(apis, reason)`，插件可等待用户处理高级 API 授权申请，并读取本次申请中已生效的权限列表 `grantedApis`
+- 个人中心新增 Z 币余额、微信扫码充值和夸克每日免费领币入口。官方 AI 积分可用 Z 币兑换，应用赞助与插件赞赏改用微信扫码支付
+- 同步设置支持查看官方同步套餐，并使用 Z 币开通或续费。订阅受限时暂停同步并保留进度和待处理任务，恢复订阅后自动继续
+- 支持使用 LINUX DO 登录及绑定已有账号，发起第三方登录时自动收起主窗口
+- 「我的插件」支持单条或批量删除已卸载插件的安装记录，删除结果随账号同步，插件数据会保留
+- 通用设置新增「插件延时关闭时间」，退出插件或隐藏主窗口后开始计时，重新使用插件时取消计时。默认 30 秒，可按秒或分钟设置，设为 0 可停用
+- 插件顶部输入框支持向插件转发 Shift、Ctrl、Alt 和 Meta 的按下及松开事件，适用于主窗口和分离窗口。感谢 @Particaly 的贡献。[PR #754](https://github.com/ZToolsCenter/ZTools/pull/754)
+- Linux 主窗口与超级面板支持按明暗主题调整背景色和不透明度。X11 下可显示随窗口拖动更新的毛玻璃背景，Wayland 会话显示半透明背景。感谢 @LightPolarisCN 的贡献。[PR #758](https://github.com/ZToolsCenter/ZTools/pull/758)
+- Linux 托盘新增「打开超级面板」，也可将 `--super-panel` 启动参数绑定到系统快捷键，在光标处唤出面板。感谢 @LightPolarisCN 的贡献。[PR #756](https://github.com/ZToolsCenter/ZTools/pull/756)
+- Windows 支持按本机系统设置的名称和关键词搜索，选中结果即可打开对应设置页
+- 「快捷键与别名」新增「超级面板」标签页，支持添加、删除和拖拽排序固定指令。可将指令合并为文件夹，移出其中的指令，或重命名、解散文件夹。感谢 @Particaly 的贡献。[PR #766](https://github.com/ZToolsCenter/ZTools/pull/766)
+- Linux 外观设置新增「毛玻璃模糊」开关，默认开启。模糊强度可在 8–32 px 之间调整，支持在明亮和暗黑模式下预览。感谢 @LightPolarisCN 的贡献。[PR #760](https://github.com/ZToolsCenter/ZTools/pull/760)
+- 系统指令支持在 Windows 和 Linux 上「清空回收站」，在 macOS 上「清倒废纸篓」。执行前会检查回收站状态并在有内容时请求确认。感谢 @Yueby 的贡献。[PR #770](https://github.com/ZToolsCenter/ZTools/pull/770)
+- 剪贴板历史按设置的保存天数清理，取消了 1,000 条记录的上限和图片总容量限制
+- `ztools.clipboard.getHistory` 支持按文本、图片或文件筛选后分页读取，可选择只返回摘要。插件可通过 `ztools.clipboard.getImageThumbnail` 获取图片缩略图。感谢 @Yueby 对历史摘要和图片缩略图功能的贡献。[PR #770](https://github.com/ZToolsCenter/ZTools/pull/770)
+- 主搜索框支持用 `Shift` 配合方向键选择文字。粘贴或拖入文件时，若首个文件是图片，搜索框会显示其缩略图。感谢 @Yueby 的贡献。[PR #770](https://github.com/ZToolsCenter/ZTools/pull/770)
 
 ## 修复 (Fix)
 
-- 修复 macOS 全屏或多显示器环境下唤出面板偶发闪烁、无法显示或切换 Space 的问题（PR [#694](../../pull/694)，感谢 [@Ethan0x0000](https://github.com/Ethan0x0000) 的贡献 🎉）
-- 修复 macOS 退出全屏后再次唤出面板时缺少显示动画的问题
-- 修复 macOS 切换桌面或全屏空间（Space）后，主窗口和超级面板仍停留在原空间、无法在当前空间唤出的问题（基于 PR [#712](../../pull/712)，感谢 [@shijieqin](https://github.com/shijieqin) 的贡献 🎉）
-- 修复 macOS 多次唤出主窗口后，窗口位置逐渐上移的问题
-- 修复 macOS 系统重启时 ZTools 无法退出的问题（PR [#731](../../pull/731)，感谢 [@williamHappy](https://github.com/williamHappy) 的贡献 🎉）
-- 修复 macOS 自定义 `⌘Q` 快捷键可能被系统默认退出行为抢占的问题，并处理退出时插件页面可能阻止应用关闭的情况
-- 修复插件同时创建多个独立窗口时创建回调可能丢失或串到其他窗口的问题，并避免重复加载宿主脚本，改善 Paste 剪切板等插件重载独立窗口时的稳定性
-- 修复 Windows 安装版中 zbrowser 因运行脚本路径错误而无法运行的问题
-- 修复 Windows 紧凑窗口布局下窗口底部出现灰条、搜索框被裁切的问题（基于 PR [#704](../../pull/704) 中的透明窗口修复方案，感谢 [@myhjm94](https://github.com/myhjm94) 的贡献 🎉）
-- 修复通过全局快捷键打开插件时，搜索框已清空但插件内部未收到相应事件的问题
-- 修复插件输入框仅包含空格时，按一次退格键就意外退出插件的问题
-- 修复重新唤醒窗口后焦点落在关闭按钮的问题。插件使用顶部输入框时，再次唤醒可直接接着输入，并保留已有内容
-- 修复插件分离窗口或自建窗口调用 `ztools.showMainWindow()` 时意外唤出主窗口的问题。该接口现在同步返回是否成功显示主窗口
-- 修复从搜索结果启动应用或在文件管理器中定位文件时，搜索窗口收起过晚的问题。现在选择结果后会立即收起窗口，需要确认的操作仍会保留确认弹窗（PR [#730](../../pull/730)，感谢 [@lx1736767412](https://github.com/lx1736767412) 的贡献 🎉）
-- 修复 Windows 启动器唤出时内容延迟缩放、隐藏时圆角闪烁，以及冷启动插件时窗口底部出现灰条的问题。Windows 11 使用原生亚克力，Windows 10 保留实色背景
-- 修复 Windows 使用快捷键唤出主窗口后偶尔无法直接输入的问题，包括窗口被节省模式回收后重新唤出的情况（Issue [#488](../../issues/488)）
-- 在显示插件 README 和应用更新日志前过滤不安全的 HTML，保留正常的 Markdown 内容（PR [#735](../../pull/735)、[#745](../../pull/745)，感谢 [@Yueby](https://github.com/Yueby) 的贡献 🎉）
-- 修复点击插件详情 README 中的外部链接时，设置页被导航到外部网站的问题（PR [#715](../../pull/715)，感谢 [@Code-Agitator](https://github.com/Code-Agitator) 的贡献 🎉）
-- 修复快速切换插件时，上一个插件迟到的 README 响应覆盖当前内容或提前结束加载状态的问题（PR [#736](../../pull/736)，感谢 [@Yueby](https://github.com/Yueby) 的贡献 🎉）
-- 修复「添加到本地启动」和「固定到搜索框」无法匹配文件的问题（PR [#737](../../pull/737)，感谢 [@Yueby](https://github.com/Yueby) 的贡献 🎉）
-- 从 npm 安装插件时，在替换现有插件目录前校验插件名称，无效时拒绝安装（PR [#738](../../pull/738)，感谢 [@Yueby](https://github.com/Yueby) 的贡献 🎉）
-- 插件创建的子窗口按所属插件检查高级 API 权限；无法识别身份的调用方不再被默认放行（PR [#739](../../pull/739)、[#740](../../pull/740)，感谢 [@Yueby](https://github.com/Yueby) 的贡献 🎉）
-- 修复插件在授权弹窗显示或排队期间追加高级 API 申请时，审批界面可能遗漏新增权限的问题（PR [#743](../../pull/743)，感谢 [@Yueby](https://github.com/Yueby) 的贡献 🎉）
+- 修复账号数据同步可能一直停留在「正在同步」的问题，分页拉取中断后可从已保存的进度继续
+- 修复多显示器下分离窗口总在主屏打开的问题，分离窗口现在会在鼠标所在的显示器打开
+- 修复主窗口重新唤出时残留的悬停高亮，以及插件空搜索框首次无法拖动窗口的问题
+- 修复插件分离和关闭窗口时的动画与焦点切换，避免搜索焦点被交还给错误的窗口
+- 高级 API 授权弹窗显示在发起申请的插件窗口上方，申请时保持已打开的主窗口可见
+- 移除原生菜单的刷新与强制刷新快捷键，避免在搜索页或内嵌插件中按 `⌘R` 或 `Ctrl+R` 时重载主界面
+- 修复 macOS 主窗口唤出动画期间点击其他应用后未自动隐藏的问题，并保留从窗外拖入文件的行为
+- 修复 Windows 主窗口唤出和收起时的过渡及焦点恢复，并恢复桌面上的「复制路径」和「在终端打开」指令
+- 修复 Linux 上沙箱权限导致应用无法启动、系统终止时进程未正常退出的问题。感谢 @LightPolarisCN 的贡献。[PR #748](https://github.com/ZToolsCenter/ZTools/pull/748)
+- 改善 Linux 应用扫描和启动。安装或卸载应用后会刷新搜索列表，支持识别 Flatpak 等通过符号链接导出的桌面入口，并改善终端应用的启动兼容性。感谢 @lzjtugjc 和 @LightPolarisCN 的贡献。[PR #682](https://github.com/ZToolsCenter/ZTools/pull/682) · [PR #748](https://github.com/ZToolsCenter/ZTools/pull/748)
+- 修复 Linux 分离窗口缺少窗口按钮、最大化尺寸和标题栏配色异常的问题。当前平台尚无更新包时，更新检查会显示暂无更新。感谢 @LightPolarisCN 的贡献。[PR #748](https://github.com/ZToolsCenter/ZTools/pull/748)
+- 修复开发模式下 `zbrowser` 客户端加载失败的问题。[Issue #698](https://github.com/ZToolsCenter/ZTools/issues/698)
+- 统一系统截图和插件截图的窗口隐藏行为，截图结束后主窗口保持隐藏。macOS 和 Windows 在主窗口隐藏后获取新画面，避免把主窗口或阴影截进去。macOS 普通收起主窗口时保留动画
+- 修复 Windows 在副屏截图时取色不准确的问题。[Issue #729](https://github.com/ZToolsCenter/ZTools/issues/729)
+- 修复 macOS 将插件移到分离窗口时应用可能崩溃的问题。[Issue #757](https://github.com/ZToolsCenter/ZTools/issues/757)
+- 修复 macOS 通过全局快捷键触发自动复制取词失败的问题，并修复插件调用屏幕点坐标转换接口时无响应的问题
+- 修复 Linux 无法用全局鼠标点击或长按唤出超级面板的问题，并修正缩放显示器上的弹出位置。感谢 @LightPolarisCN 的贡献。[PR #756](https://github.com/ZToolsCenter/ZTools/pull/756)
+- 修复 Linux 超级面板圆角外露白边的问题。感谢 @LightPolarisCN 的贡献。[PR #758](https://github.com/ZToolsCenter/ZTools/pull/758)
+- 修复粘贴文本后 `over` 指令重复显示的问题，保留推荐指令的置顶顺序
+- 将 FFmpeg 下载源切换至 npmmirror，改善下载可用性
+- 修复从插件跳转到「添加全局快捷键」时未自动选中目标指令的问题
+- 修复部分 Windows 10 环境下 FFmpeg 解包失败的问题
+- 修复从超级面板启动截图时，截图中可能残留面板画面的问题。感谢 @Particaly 的贡献。[PR #766](https://github.com/ZToolsCenter/ZTools/pull/766)
+- 修复 Linux 桌面空白时毛玻璃消失、背景出现窗口残影，以及高 DPI 屏幕上背景放大、错位和边缘发虚的问题。拖动主窗口或超级面板时，背景随窗口移动，跨屏后会重新获取目标屏幕的桌面画面。感谢 @LightPolarisCN 的贡献。[PR #760](https://github.com/ZToolsCenter/ZTools/pull/760)
+- 修复「前往文件夹」无法识别带前导空格的路径，以及主搜索框在行首粘贴时插入位置错误的问题。感谢 @Yueby 对行首粘贴修复的贡献。[PR #770](https://github.com/ZToolsCenter/ZTools/pull/770)
+- 修复快速点击后右键菜单延迟弹出、点击菜单外部未关闭菜单，以及 macOS 上菜单获得焦点时原窗口毛玻璃效果消失的问题。感谢 @Yueby 对右键菜单修复的贡献。[PR #770](https://github.com/ZToolsCenter/ZTools/pull/770)
+- 修复在不同缩放比例的显示器之间拖动窗口时，主窗口、悬浮球和弹出菜单位置偏移、插件内容被裁切的问题。感谢 @Yueby 的贡献。[PR #772](https://github.com/ZToolsCenter/ZTools/pull/772)
+- 修复重新进入设置页时偶尔出现空白的问题，恢复插件详情和更新日志中 Markdown 列表的缩进。感谢 @Yueby 的贡献。[PR #772](https://github.com/ZToolsCenter/ZTools/pull/772)
+- 修复同步写入失败后可能跳过部分变更的问题，重连后会从上次成功保存的位置继续。感谢 @Yueby 的贡献。[PR #770](https://github.com/ZToolsCenter/ZTools/pull/770)
+- 修复使用 ZIP 包更新插件时，解压或登记失败可能导致原版本丢失的问题。感谢 @Yueby 的贡献。[PR #770](https://github.com/ZToolsCenter/ZTools/pull/770)
 
 ## 优化 (Optimize)
 
-- 更新去重逻辑，支持合并同一路径下不同显示名的系统应用别名，并兼容路径大小写和分隔符差异
-- 自动更新改为独立定时检查，不再依赖活动心跳，并优先使用官方源下载
-- 原生日志默认关闭，仅在开启调试控制台时写入临时目录（PR [#688](../../pull/688)，感谢 [@Particaly](https://github.com/Particaly) 的贡献 🎉）
-- 优化拼音、拼音首字母、中英混合、多音字及英文缩写搜索，统一匹配评分、历史选择偏好和结果高亮
-- 优化快速输入时的搜索结果更新，避免旧查询覆盖新结果；动态插件结果独立返回，慢插件不再阻塞其他插件结果
-- 统一插件市场、详情页和更新列表的升级进度与取消反馈，主动取消下载不再显示为升级失败
-- 内置翻译按需加载模型，减少加载时的内存拷贝。最后一次翻译结束并空闲 60 秒后，自动释放模型和翻译线程，下次翻译时从本地重新加载
-- 「我的插件」、插件市场和已安装插件列表统一了安装与升级按钮的下载进度和取消操作
-- Windows 默认仅关闭 GPU 图层合成，保留 WebGL 等硬件加速能力。通用设置提供「完全禁用 GPU 加速」兼容选项，修改后重启生效
-- 插件市场使用骨架屏展示加载状态，并优化搜索与浏览页面的加载过渡
-- 统一设置页中快捷指令、别名映射和定时任务编辑界面的布局与交互
-
-## 重构 (Refactor)
-
-- 将核心搜索计算迁移至主进程管理的独立工作线程，统一主搜索与超级面板的指令匹配和执行逻辑，并支持搜索超时后的线程恢复
-- 重构插件加载就绪检查与生命周期事件派发，统一启动参数和输入状态，处理并发启动、页面重载及实例销毁
+- 移除安装包中与应用代码重复打包的依赖，并保留静态第三方许可证声明 `THIRD-PARTY-NOTICES.txt`
+- 插件市场根据当前平台批量加载标签和插件，按服务端顺序展示，并完善分类入口与空列表提示
+- 个人中心与插件市场统一加载骨架屏并遵循系统减少动态效果设置，同时优化弹窗布局和定时任务列表的悬停反馈
+- 主搜索框支持按 `⌘`（macOS）或 `Ctrl`（Windows）配合左右方向键逐字符移动光标，单按方向键仍可导航搜索结果
+- 统一主搜索、设置页、插件市场和超级面板的控件、图标与明暗主题样式。悬浮球显示账号头像或应用图标，外环跟随主题色变化。感谢 @Yueby 的贡献。[PR #770](https://github.com/ZToolsCenter/ZTools/pull/770)
+- 搜索结果按功能合并重复指令，各项的别名和禁用状态仍可单独设置。「所有指令」支持按组展开和收起相关指令
+- 优先加载首页指令和可见图标，后台刷新应用列表，并修复展开「最近使用」后末行图标缺失的问题。感谢 @Yueby 的贡献。[PR #770](https://github.com/ZToolsCenter/ZTools/pull/770)
+- 「我的插件」先显示本机已有的安装记录，再从插件市场补全信息。感谢 @Yueby 的贡献。[PR #772](https://github.com/ZToolsCenter/ZTools/pull/772)
+- 加快超级面板唤出速度，等待选中文本的匹配结果时即可操作固定指令。连续唤出时保留当前操作和前台应用焦点。感谢 @Yueby 的贡献。[PR #772](https://github.com/ZToolsCenter/ZTools/pull/772)
+- 优化同步冲突的并排对比和差异高亮，改善长列表的滚动体验。JSON 预览支持展开、折叠和复制原文。感谢 @Yueby 的贡献。[PR #770](https://github.com/ZToolsCenter/ZTools/pull/770)
 
 ## 其他 (Chore)
 
-- 将 Electron 版本固定为 `35.0.0-alpha.2`
-- API 类型定义和插件 CLI 由各自的独立仓库维护，主仓库已移除对应子模块与发布脚本
-- 统一文本文件换行为 LF；提交钩子只格式化本次完整暂存的文件，避免把未暂存的改动带入提交（PR [#741](../../pull/741)、[#742](../../pull/742)，感谢 [@Yueby](https://github.com/Yueby) 的贡献 🎉）
-- 设置插件显式声明 Markdown 解析依赖 `marked`，不再依赖工作区间接提供（PR [#744](../../pull/744)，感谢 [@Yueby](https://github.com/Yueby) 的贡献 🎉）
-- 补充 HTTP API 启动插件文档，以及闭源插件打包、安装和市场数据等测试覆盖
-- 官方同步与服务地址迁移至 `https://z-tools.top`，兼容旧地址登录状态迁移
-- 补充 macOS 全屏、多显示器唤出及自动更新策略的测试覆盖
-- 补充搜索匹配、评分、高亮、查询时序、指令执行及插件生命周期的单元测试覆盖
-- 清理设置插件的 pnpm 工作区配置及不再使用的搜索依赖
-- 适配 pnpm 11，将构建依赖白名单迁移至根目录 `pnpm-workspace.yaml` 的 `allowBuilds` 配置
-- 补充插件高级 API 授权申请、审批、权限管理与已有插件登记的测试覆盖
-- 补充窗口回收与唤醒、翻译模型回收、插件安装与启动、搜索和超级面板交互的回归测试
-
----
+- 升级打包工具以修复本地构建 Linux RPM 时的兼容性问题，并同步设置插件的类型检查工具与锁文件。感谢 @lzjtugjc 和 @LightPolarisCN 的贡献。[PR #682](https://github.com/ZToolsCenter/ZTools/pull/682) · [PR #748](https://github.com/ZToolsCenter/ZTools/pull/748)
+- 补充分离插件终止后 macOS 系统退出的回归测试。感谢 @williamHappy 的贡献。[PR #750](https://github.com/ZToolsCenter/ZTools/pull/750)
+- 中英文 README 新增对 LINUX DO 社区的致谢，页脚署名更新为 ZToolsCenter
+- 补充截图、LINUX DO 登录、插件生命周期、修饰键转发、Linux 毛玻璃背景与 FFmpeg 下载相关的自动化测试。感谢 @Particaly 和 @LightPolarisCN 对修饰键转发和 Linux 毛玻璃测试的贡献。[PR #754](https://github.com/ZToolsCenter/ZTools/pull/754) · [PR #758](https://github.com/ZToolsCenter/ZTools/pull/758)
+- 补充 Windows 系统设置搜索、跨屏缩放、超级面板管理与截图、剪贴板分类分页及回收站操作的自动化测试。感谢 @Particaly 和 @Yueby 对超级面板、回收站和跨屏缩放测试的贡献。[PR #766](https://github.com/ZToolsCenter/ZTools/pull/766) · [PR #770](https://github.com/ZToolsCenter/ZTools/pull/770) · [PR #772](https://github.com/ZToolsCenter/ZTools/pull/772)

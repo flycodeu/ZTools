@@ -29,6 +29,22 @@ describe('SyncCheckpointStore server isolation', () => {
     expect(store.load('same-user', 'same-device', 'https://two.example.com').remotePullSeq).toBe(0)
     expect(store.load('same-user', 'same-device', 'wss://z-tools.top').remotePullSeq).toBe(0)
   })
+
+  it('同账号和同设备分别保留私服分页游标与各个 WebDAV 子目录的进度', () => {
+    const { db } = createFakeDatabase()
+    const store = new SyncCheckpointStore(db as any)
+    const privateUrl = 'wss://sync.example.com'
+    const dav = 'webdav:https://sync.example.com/dav/ZTools'
+    const page = { through: 18, after: 8, epoch: 1 }
+    store.save({ ...store.load('user', 'device', privateUrl), page })
+    store.commitPull(store.load('user', 'device', dav), 42)
+
+    expect(store.load('user', 'device', privateUrl).page).toEqual(page)
+    expect(store.load('user', 'device', dav + '/')).toMatchObject({ remotePullSeq: 42 })
+    expect(store.load('user', 'device', dav).page).toBeUndefined()
+    expect(store.load('user', 'device', dav + '/other').remotePullSeq).toBe(0)
+    expect(store.load('other', 'device', dav).remotePullSeq).toBe(0)
+  })
 })
 
 /**

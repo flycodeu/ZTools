@@ -1,136 +1,245 @@
 <template>
-  <div class="update-window" tabindex="0" @keydown="handleKeydown">
-    <!-- 头部 -->
-    <div class="header window-drag-region">
-      <img :src="logo" class="header-icon" draggable="false" />
-      <div class="header-info">
-        <div class="title">
-          {{ isSelectedSourceUpToDate ? '我的源已是最新' : '发现新版本' }} {{ displayedVersion }}
-        </div>
-        <div class="subtitle">
-          ZTools · {{ selectedSourceOriginLabel
-          }}<span v-if="updateInfo?.currentVersion">（当前 v{{ updateInfo.currentVersion }}）</span>
-        </div>
-      </div>
-      <button
-        type="button"
-        class="window-control minimize-button"
-        aria-label="最小化更新窗口"
-        title="最小化"
-        @click="minimizeWindow"
+  <ZTooltipProvider>
+    <div
+      class="update-window relative flex h-screen w-screen flex-col overflow-hidden bg-transparent font-sans text-fg outline-none select-none"
+      tabindex="0"
+      @keydown="handleKeydown"
+    >
+      <!-- 顶栏：紧凑型可拖拽标题栏，左侧为无外框品牌图标与版本胶囊，右侧为贴近顶角的窗口控制按钮 -->
+      <header
+        class="header flex h-[44px] shrink-0 items-center justify-between gap-2 pl-4 pr-2 [-webkit-app-region:drag]"
       >
-        <span aria-hidden="true"></span>
-      </button>
-    </div>
-
-    <!-- 更新内容 -->
-    <div class="content">
-      <div
-        v-if="showImpactBanner && forkAnalysis"
-        class="impact-banner"
-        :class="forkAnalysis.mergeImpact.level"
-      >
-        <div class="impact-banner-head">
-          <span class="impact-badge" :class="forkAnalysis.mergeImpact.level">
-            {{ mergeImpactLevelLabel }}
+        <div class="flex min-w-0 items-center gap-2">
+          <img
+            :src="logo"
+            alt="ZTools"
+            class="size-[22px] shrink-0 rounded-full object-cover ring-1 ring-black/8 shadow-[0_1px_2px_rgba(0,0,0,0.14)] dark:ring-white/14"
+            draggable="false"
+          />
+          <h1 class="truncate text-[14px] leading-none font-semibold text-fg">
+            {{ isSelectedSourceUpToDate ? '我的源已是最新' : '发现新版本' }}
+          </h1>
+          <ZBadge
+            v-if="displayVersion"
+            data-testid="update-version"
+            tone="accent"
+            class="shrink-0 font-semibold tabular-nums"
+          >
+            {{ displayVersion }}
+          </ZBadge>
+          <span v-if="selectedSource?.origin" class="truncate text-[12px] text-fg-secondary">
+            {{ selectedSourceOriginLabel
+            }}<template v-if="updateInfo?.currentVersion">
+              · 当前 v{{ updateInfo.currentVersion }}</template
+            >
           </span>
-          <span class="impact-title">官方版本差距与合并评估</span>
-          <button
-            v-if="showIgnoreOfficialAction"
-            type="button"
-            class="ignore-official-btn"
-            @click="toggleIgnoreOfficialNotice"
-          >
-            {{ ignoreOfficialUpdateNotice ? '已关闭官方提示（点击恢复）' : '关闭官方新版本提示' }}
-          </button>
         </div>
-        <p class="impact-summary">{{ forkAnalysis.mergeImpact.summary }}</p>
-        <div v-if="forkAnalysis.mergeImpact.overlapFiles.length > 0" class="impact-overlap">
-          重叠文件：{{ forkAnalysis.mergeImpact.overlapFiles.slice(0, 3).join('、')
-          }}<span v-if="forkAnalysis.mergeImpact.overlapFiles.length > 3">
-            等 {{ forkAnalysis.mergeImpact.overlapFiles.length }} 个文件</span
-          >
-        </div>
-      </div>
-      <!-- eslint-disable-next-line vue/no-v-html -->
-      <div class="changelog" v-html="parsedChangelog"></div>
-    </div>
 
-    <!-- 底部按钮 -->
-    <div class="footer">
-      <div v-if="status !== 'available' || noticeMessage" class="update-status" :class="status">
-        <div class="status-row">
-          <span>{{ noticeMessage || statusText }}</span>
-          <span v-if="status === 'downloading'">{{ progressText }}</span>
+        <div class="flex shrink-0 items-center gap-0.5 [-webkit-app-region:no-drag]">
+          <ZTooltip content="最小化" side="bottom">
+            <ZButton
+              variant="icon"
+              size="icon-sm"
+              class="[-webkit-app-region:no-drag]"
+              aria-label="最小化更新窗口"
+              @click="minimizeWindow"
+            >
+              <Minus :size="14" :stroke-width="1.8" aria-hidden="true" />
+            </ZButton>
+          </ZTooltip>
+          <ZTooltip content="关闭" side="bottom" :wrap-trigger="isBusy">
+            <ZButton
+              variant="icon"
+              size="icon-sm"
+              class="[-webkit-app-region:no-drag] hover:enabled:bg-[var(--z-danger-solid)] hover:enabled:text-white active:enabled:bg-[var(--z-danger-solid-active)] active:enabled:text-white"
+              aria-label="关闭更新窗口"
+              :disabled="isBusy"
+              @click="closeWindow"
+            >
+              <ZIcon name="close" :size="14" :stroke-width="1.8" />
+            </ZButton>
+          </ZTooltip>
         </div>
-        <div v-if="status === 'downloading'" class="progress-track">
-          <div
-            class="progress-bar"
-            :class="{ indeterminate: !hasKnownProgress }"
-            :style="hasKnownProgress ? { width: `${downloadProgress}%` } : undefined"
-          ></div>
-        </div>
-      </div>
-      <div class="footer-main">
-        <div class="source-area">
-          <div v-if="showSourceSelector" class="source-selector">
-            <label class="source-label" for="update-source">下载渠道</label>
-            <div class="source-select-control">
-              <select
-                id="update-source"
-                v-model.number="selectedSourceID"
-                :class="{ 'has-help': selectedSource?.platformName.includes('夸克') }"
-                :disabled="sourceSelectionDisabled"
-                @change="handleSourceChange"
-                @keydown.stop
+      </header>
+
+      <!-- 正文：半透明毛玻璃内嵌卡片承载可滚动更新日志 -->
+      <main class="flex min-h-0 flex-1 flex-col px-4 pt-0.5 pb-3">
+        <div
+          class="content relative flex-1 overflow-y-auto rounded-[10px] border border-solid border-card-border bg-surface shadow-card"
+        >
+          <section
+            v-if="showImpactBanner && forkAnalysis"
+            class="impact-banner border-b border-divider px-4 py-3 text-[12px] leading-relaxed"
+          >
+            <div class="mb-1 flex items-center gap-2">
+              <span class="font-medium">官方版本合并评估</span>
+              <ZBadge
+                class="impact-badge"
+                :tone="forkAnalysis.mergeImpact.level === 'high' ? 'warning' : 'neutral'"
               >
-                <option v-for="source in availableSources" :key="source.id" :value="source.id">
-                  {{ formatSourceOptionLabel(source) }}
-                </option>
-              </select>
-              <button
-                v-if="selectedSource?.platformName.includes('夸克')"
-                type="button"
-                class="source-help"
-                aria-label="查看夸克网盘下载说明"
-                aria-describedby="quark-source-tooltip"
-                @keydown.stop
+                {{ mergeImpactLevelLabel }}
+              </ZBadge>
+              <ZButton
+                v-if="showIgnoreOfficialAction"
+                size="sm"
+                class="ml-auto"
+                @click="toggleIgnoreOfficialNotice"
               >
-                <span aria-hidden="true">?</span>
-                <span id="quark-source-tooltip" class="source-tooltip" role="tooltip">
-                  通过夸克网盘下载并转存时，ZTools
-                  可能获得少量渠道收益，用于分担服务器和持续维护成本。感谢你的支持。
-                </span>
-              </button>
+                {{ ignoreOfficialUpdateNotice ? '恢复官方提示' : '关闭官方提示' }}
+              </ZButton>
             </div>
+            <p class="m-0 text-fg-secondary">{{ forkAnalysis.mergeImpact.summary }}</p>
+            <details
+              v-if="forkAnalysis.mergeImpact.overlapFiles.length"
+              class="mt-1 text-fg-secondary"
+            >
+              <summary class="cursor-pointer">
+                重叠文件 {{ forkAnalysis.mergeImpact.overlapFiles.length }}
+              </summary>
+              <span class="break-all">{{ forkAnalysis.mergeImpact.overlapFiles.join('、') }}</span>
+            </details>
+          </section>
+          <!-- eslint-disable vue/no-v-html -->
+          <div
+            class="changelog z-markdown z-markdown-compact px-4 py-3.5 select-text"
+            v-html="parsedChangelog"
+          ></div>
+          <!-- eslint-enable vue/no-v-html -->
+        </div>
+      </main>
+
+      <p v-if="noticeMessage" role="status" class="m-0 px-4 pb-2 text-[12px] text-fg-secondary">
+        {{ noticeMessage }}
+      </p>
+      <section v-if="status !== 'available'" class="shrink-0 px-4 pb-3">
+        <ZAlert
+          v-if="status === 'error'"
+          tone="danger"
+          compact
+          class="update-status error"
+          :description="statusText"
+        />
+
+        <div
+          v-else
+          class="update-status flex flex-col gap-2 rounded-[8px] border border-solid border-card-border bg-surface px-3.5 py-2.5 text-[12px] shadow-card"
+          :class="status"
+        >
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex min-w-0 items-center gap-2 font-medium text-fg">
+              <ZSpinner
+                v-if="status === 'downloading' || status === 'installing'"
+                size="xs"
+                icon-class="stroke-[2.1]"
+              />
+              <CircleCheck
+                v-else-if="status === 'downloaded'"
+                :size="14"
+                :stroke-width="2.1"
+                class="shrink-0 text-success"
+                aria-hidden="true"
+              />
+              <span class="truncate">{{ statusText }}</span>
+            </div>
+            <span
+              v-if="status === 'downloading'"
+              class="shrink-0 text-[12px] font-medium tabular-nums text-fg-secondary"
+            >
+              {{ progressText }}
+            </span>
+          </div>
+
+          <ZProgress
+            v-if="status === 'downloading'"
+            :model-value="hasKnownProgress ? downloadProgress : null"
+            :indeterminate="!hasKnownProgress"
+            aria-label="更新下载进度"
+          />
+        </div>
+      </section>
+
+      <!-- 底栏：左辅下载渠道与说明，右主取消与主操作按钮 -->
+      <footer
+        class="footer flex shrink-0 items-center justify-between gap-3 border-t border-solid border-divider px-4 py-3"
+      >
+        <div class="source-area flex min-w-0 flex-1 items-center">
+          <div v-if="showSourceSelector" class="source-selector flex min-w-0 items-center gap-1.5">
+            <span class="shrink-0 text-[12px] font-medium text-fg-secondary">下载渠道</span>
+            <div class="min-w-0" @keydown.stop>
+              <ZSelect
+                aria-label="下载渠道"
+                :model-value="selectedSourceID ?? undefined"
+                :options="sourceOptions"
+                size="md"
+                :disabled="sourceSelectionDisabled"
+                class="w-[145px] max-w-full px-2.5 text-[12px]"
+                @update:model-value="handleSourceChange"
+              />
+            </div>
+            <ZTooltip
+              v-if="isQuarkSource"
+              :content="QUARK_SOURCE_TOOLTIP"
+              side="top"
+              :delay-duration="150"
+            >
+              <ZButton
+                variant="icon"
+                size="icon-xs"
+                class="rounded-full cursor-help"
+                aria-label="查看夸克网盘下载说明"
+                @keydown.stop
+              >
+                <ZIcon name="help-circle" :size="14" :stroke-width="1.9" />
+              </ZButton>
+            </ZTooltip>
           </div>
         </div>
-        <div class="footer-actions">
-          <button
-            class="btn cancel"
-            :disabled="status === 'installing' || isCancelling"
+
+        <div class="footer-actions flex shrink-0 items-center justify-end gap-2">
+          <ZButton
+            data-testid="update-secondary"
+            variant="default"
+            size="md"
+            class="min-w-[80px]"
+            :disabled="sourceSelectionDisabled"
             @click="handleSecondaryAction"
           >
             {{ secondaryButtonText }}
-          </button>
-          <button
-            class="btn confirm"
+          </ZButton>
+          <ZButton
+            data-testid="update-primary"
+            variant="solid"
+            size="md"
+            class="min-w-[104px]"
+            :loading="isBusy"
             :disabled="isBusy || !selectedSource || isSwitchingSource || isSelectedSourceUpToDate"
             @click="startUpdate"
           >
-            {{ primaryButtonText }}
-          </button>
+            <ZIcon v-if="!isBusy" :name="primaryButtonIcon" :size="13.5" :stroke-width="2" />
+            <span>{{ primaryButtonText }}</span>
+          </ZButton>
         </div>
-      </div>
+      </footer>
     </div>
-  </div>
+  </ZTooltipProvider>
 </template>
 
 <script setup lang="ts">
-import DOMPurify from 'dompurify'
-import { marked } from 'marked'
+import ZTooltipProvider from '@ui/components/ZTooltipProvider.vue'
+import '@ui/styles/markdown.css'
+import { renderSafeMarkdown } from '@ui/utils/markdown'
+import { CircleCheck, Minus } from 'lucide-vue-next'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import logo from '../../assets/logo.png'
+import ZAlert from '@ui/components/ZAlert.vue'
+import ZBadge from '@ui/components/ZBadge.vue'
+import ZButton from '@ui/components/ZButton.vue'
+import ZIcon from '@ui/components/ZIcon.vue'
+import ZProgress from '@ui/components/ZProgress.vue'
+import ZSelect, { type ZSelectOption, type ZSelectValue } from '@ui/components/ZSelect.vue'
+import ZSpinner from '@ui/components/ZSpinner.vue'
+import ZTooltip from '@ui/components/ZTooltip.vue'
+import { useWindowBootstrap } from '@ui/composables/useWindowBootstrap'
+import logo from '@shared/assets/icons/ztools-logo.png'
 import {
   compareSemverVersions,
   getDefaultUpdateSourceID,
@@ -173,6 +282,14 @@ interface DownloadProgress {
   total?: number
 }
 
+interface GeneralAppearanceSettings {
+  primaryColor?: unknown
+  customColor?: string
+}
+
+const QUARK_SOURCE_TOOLTIP =
+  '通过夸克网盘下载并转存时，项目可能获得少量渠道收益，用于分担服务器和维护成本。感谢你的支持。'
+
 const version = ref('')
 const changelog = ref('')
 const updateInfo = ref<UpdateInfo | null>(null)
@@ -181,26 +298,84 @@ const downloadProgress = ref(0)
 const transferredBytes = ref(0)
 const totalBytes = ref(0)
 const updateError = ref('')
-const noticeMessage = ref('')
 const isCancelling = ref(false)
-const isSwitchingSource = ref(false)
+const noticeMessage = ref('')
 const ignoreOfficialUpdateNotice = ref(false)
+const isSwitchingSource = ref(false)
 const selectedSourceID = ref<number | null>(null)
-const acrylicLightOpacity = ref(78)
-const acrylicDarkOpacity = ref(50)
+
 const stopUpdateListeners: Array<() => void> = []
 
+/**
+ * 从通用设置中读取更新窗口初始主题色配置。
+ *
+ * @returns 主题色初始化配置；读取失败或无配置时返回 null。
+ */
+async function loadInitialAppearanceSettings(): Promise<{
+  primaryColor?: unknown
+  customColor?: string
+} | null> {
+  // 无数据库桥接时回退到默认主题色。
+  if (!window.ztools?.dbGet) return null
+
+  try {
+    const settings = (await window.ztools.dbGet(
+      'settings-general'
+    )) as GeneralAppearanceSettings | null
+    if (!settings) return null
+
+    return {
+      primaryColor: settings.primaryColor,
+      customColor: settings.customColor
+    }
+  } catch {
+    return null
+  }
+}
+
+// 统一接入平台标识、窗口材质与用户主题色，背景叠色由共享 style.css 与 --window-background-* 驱动。
+useWindowBootstrap({
+  getWindowMaterial: window.ztools?.getWindowMaterial,
+  getInitialPrimaryColor: loadInitialAppearanceSettings,
+  onPrimaryColorChange: window.ztools?.onUpdatePrimaryColor
+})
+
+// 更新日志来自远端更新源，统一交由共享安全渲染器解析并消毒。
+const parsedChangelog = computed(() =>
+  renderSafeMarkdown(selectedSource.value?.changelog || changelog.value)
+)
+
+const displayVersion = computed(() => {
+  const raw = (selectedSource.value?.version || version.value).trim()
+  if (!raw) return ''
+  return /^v/i.test(raw) ? raw : `v${raw}`
+})
+
+const isBusy = computed(() => status.value === 'downloading' || status.value === 'installing')
+const hasKnownProgress = computed(() => totalBytes.value > 0)
+const progressText = computed(() => {
+  if (hasKnownProgress.value) return `${Math.round(downloadProgress.value)}%`
+  return formatBytes(transferredBytes.value)
+})
+const statusText = computed(() => {
+  if (status.value === 'downloading') return '正在下载更新...'
+  if (status.value === 'downloaded') return '更新已下载，准备安装'
+  if (status.value === 'installing') return '正在安装更新...'
+  return updateError.value || '更新下载失败，请重试'
+})
 const availableSources = computed(() => updateInfo.value?.sources ?? [])
+const sourceOptions = computed<ZSelectOption[]>(() =>
+  availableSources.value.map((source) => ({
+    label: source.version
+      ? source.platformName + ' (v' + source.version + ')'
+      : source.platformName,
+    value: source.id
+  }))
+)
 const selectedSource = computed(
   () =>
     availableSources.value.find((source) => source.id === selectedSourceID.value) ??
     availableSources.value[0]
-)
-const displayedVersion = computed(
-  () => selectedSource.value?.version || version.value || updateInfo.value?.version || ''
-)
-const displayedChangelog = computed(
-  () => selectedSource.value?.changelog || changelog.value || updateInfo.value?.changelog || ''
 )
 const selectedSourceOriginLabel = computed(() =>
   selectedSource.value?.origin === 'mine' ? '我的源' : '官方源'
@@ -233,28 +408,8 @@ const mergeImpactLevelLabel = computed(() => {
   return '待检查'
 })
 
-// 切换渠道后也要先消毒，再把远端更新日志交给 v-html。
-const parsedChangelog = computed(() => {
-  return DOMPurify.sanitize(marked.parse(displayedChangelog.value, { async: false }), {
-    USE_PROFILES: { html: true },
-    FORBID_TAGS: ['style', 'form', 'input', 'button']
-  })
-})
-
-const isBusy = computed(() => status.value === 'downloading' || status.value === 'installing')
-const hasKnownProgress = computed(() => totalBytes.value > 0)
-const progressText = computed(() => {
-  if (hasKnownProgress.value) return `${Math.round(downloadProgress.value)}%`
-  return formatBytes(transferredBytes.value)
-})
-const statusText = computed(() => {
-  if (status.value === 'downloading') return '正在下载更新...'
-  if (status.value === 'downloaded') return '更新已下载，准备安装'
-  if (status.value === 'installing') return '正在安装更新...'
-  return updateError.value || '更新下载失败，请重试'
-})
+const isQuarkSource = computed(() => Boolean(selectedSource.value?.platformName.includes('夸克')))
 const showSourceSelector = computed(() => availableSources.value.length > 1)
-// 仅在真正进入安装重启阶段或正在切换取消时短暂锁定下拉框，其余状态允许随时切源。
 const sourceSelectionDisabled = computed(
   () => status.value === 'installing' || isCancelling.value || isSwitchingSource.value
 )
@@ -269,47 +424,66 @@ const primaryButtonText = computed(() => {
   if (status.value === 'error') return '重试下载'
   return '下载并安装'
 })
+const primaryButtonIcon = computed(() => {
+  if (status.value === 'downloaded') return 'check'
+  if (selectedSource.value && !isInAppUpdateSource(selectedSource.value)) return 'external-link'
+  if (status.value === 'error') return 'refresh'
+  return 'download'
+})
 const secondaryButtonText = computed(() => {
   if (isCancelling.value) return '正在取消...'
   return status.value === 'downloading' ? '取消下载' : '稍后更新'
 })
 
 /**
- * 格式化下载渠道下拉选项标签，携带该源目标版本号以便切换时直观对比。
- * @param source 下载渠道描述对象。
- * @returns 展示在下拉框中的渠道文案。
+ * 将字节数格式化为 MB 字符串，用于未知总大小时的下载进度展示。
+ *
+ * @param bytes 已下载的字节数。
+ * @returns 保留一位小数的 MB 文本。
  */
-function formatSourceOptionLabel(source: UpdateDownloadSource): string {
-  return source.version ? `${source.platformName} (v${source.version})` : source.platformName
-}
-
 function formatBytes(bytes: number): string {
+  // 过滤非法或非正数输入，避免出现 NaN MB。
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB'
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
 /**
- * 在切换下载源时终止进行中的下载并重置底层更新器状态，确保新源可立即生效。
- * @returns 切源清理完成后结束的 Promise。
+ * 切换下载渠道前先结束旧下载，避免混用不同版本的安装包。
+ * @param value 菜单返回的下载渠道 ID。
+ * @returns 切换完成后结束的 Promise。
  */
-const handleSourceChange = async (): Promise<void> => {
-  if (isSwitchingSource.value) return
+async function handleSourceChange(value: ZSelectValue): Promise<void> {
+  const nextId = Number(value)
+  if (sourceSelectionDisabled.value || nextId === selectedSourceID.value) return
+  if (!availableSources.value.some((source) => source.id === nextId)) return
+
   isSwitchingSource.value = true
   try {
-    // 若先前正在下载其他源，先取消当前下载任务避免并发覆盖进度事件。
+    // 通知可能早于取消请求返回，下载已结束时允许继续重置。
     if (status.value === 'downloading') {
-      await window.ztools.updater.cancelUpdate()
+      const result = await window.ztools.updater.cancelUpdate()
+      if (!result.success && status.value === 'downloading') {
+        noticeMessage.value = result.error || '取消下载失败，请重试'
+        return
+      }
     }
-    await window.ztools.updater.resetDownloadState()
+    if (status.value === 'installing') return
+    const reset = await window.ztools.updater.resetDownloadState()
+    if (!reset.success) {
+      noticeMessage.value = '清理下载状态失败，请重试'
+      return
+    }
+
+    // 仅在主进程完成重置后提交下拉菜单的新值。
+    selectedSourceID.value = nextId
     downloadProgress.value = 0
     transferredBytes.value = 0
     totalBytes.value = 0
     updateError.value = ''
     noticeMessage.value = ''
     status.value = 'available'
-  } catch (error) {
-    updateError.value = error instanceof Error ? error.message : '切换下载渠道失败，请重试'
-    status.value = 'error'
+  } catch {
+    noticeMessage.value = '切换下载渠道失败，请重试'
   } finally {
     isSwitchingSource.value = false
   }
@@ -327,10 +501,10 @@ const toggleIgnoreOfficialNotice = async (): Promise<void> => {
     })
     ignoreOfficialUpdateNotice.value = saved.ignoreOfficialUpdateNotice
     noticeMessage.value = saved.ignoreOfficialUpdateNotice
-      ? '已关闭官方新版本自动提示，后续仅关注我的源（可在“关于”中恢复）'
+      ? '已关闭官方新版本提示'
       : '已恢复官方新版本提示'
   } catch (error) {
-    updateError.value = error instanceof Error ? error.message : '保存设置失败'
+    noticeMessage.value = error instanceof Error ? error.message : '保存设置失败'
   }
 }
 
@@ -352,7 +526,7 @@ const startUpdate = async (): Promise<void> => {
         updateError.value = result.error || '打开下载页面失败'
         status.value = 'error'
       } else {
-        noticeMessage.value = '已在浏览器打开下载页面，你也可以随时切换其他更新渠道'
+        noticeMessage.value = '已在浏览器打开下载页面'
         status.value = 'available'
       }
       return
@@ -379,7 +553,7 @@ const startUpdate = async (): Promise<void> => {
       status.value = 'error'
     } else if (result.openedExternal) {
       // Windows 绿色便携版等环境通过外部浏览器打开下载，不进入不可退出的安装锁定态。
-      noticeMessage.value = '已为你打开外部下载页面，仍可自由切换更新渠道或稍后更新'
+      noticeMessage.value = '已在浏览器打开下载页面'
       status.value = 'available'
     } else {
       status.value = 'installing'
@@ -392,6 +566,7 @@ const startUpdate = async (): Promise<void> => {
 
 /**
  * 取消当前下载，并将窗口恢复为可重新下载的状态。
+ *
  * @returns 取消操作完成后结束的 Promise。
  */
 const cancelDownload = async (): Promise<void> => {
@@ -425,6 +600,7 @@ const cancelDownload = async (): Promise<void> => {
 
 /**
  * 根据当前下载状态执行取消下载或关闭窗口。
+ *
  * @returns 操作完成后结束的 Promise。
  */
 const handleSecondaryAction = async (): Promise<void> => {
@@ -437,6 +613,7 @@ const handleSecondaryAction = async (): Promise<void> => {
 
 /**
  * 在非下载和非安装阶段关闭更新窗口。
+ *
  * @returns 无返回值。
  */
 const closeWindow = (): void => {
@@ -447,6 +624,7 @@ const closeWindow = (): void => {
 
 /**
  * 请求主进程最小化更新窗口，同时保留当前更新状态。
+ *
  * @returns 无返回值。
  */
 const minimizeWindow = (): void => {
@@ -455,63 +633,34 @@ const minimizeWindow = (): void => {
 
 /**
  * 处理更新窗口键盘操作，下载期间按 Escape 时取消下载。
+ *
  * @param e 键盘事件。
  * @returns 无返回值。
  */
 const handleKeydown = (e: KeyboardEvent): void => {
+  // 输入法组合态下不触发快捷键。
+  if (e.isComposing) return
+
   if (e.key === 'Escape' && status.value !== 'installing') {
     void handleSecondaryAction()
   } else if (e.key === 'Enter' && !isBusy.value) {
+    // 焦点位于交互控件内时交给控件自身响应，避免误触主操作。
+    if (
+      e.target instanceof HTMLElement &&
+      e.target.closest('button, a, [role="combobox"], [role="listbox"]')
+    ) {
+      return
+    }
     void startUpdate()
   }
 }
 
-function applyAcrylicOverlay(): void {
-  const existingStyle = document.getElementById('acrylic-overlay-style')
-  if (existingStyle) {
-    existingStyle.remove()
-  }
-
-  if (!document.documentElement.classList.contains('os-windows')) return
-
-  const material = document.documentElement.getAttribute('data-material')
-
-  if (material === 'acrylic') {
-    const style = document.createElement('style')
-    style.id = 'acrylic-overlay-style'
-    style.textContent = `
-      body::after {
-        content: "";
-        position: fixed;
-        inset: 0;
-        pointer-events: none;
-        z-index: -1;
-      }
-
-      /* 明亮模式 */
-      @media (prefers-color-scheme: light) {
-        body::after {
-          background: rgb(255 255 255 / ${acrylicLightOpacity.value}%);
-        }
-      }
-
-      /* 暗黑模式 */
-      @media (prefers-color-scheme: dark) {
-        body::after {
-          background: rgb(0 0 0 / ${acrylicDarkOpacity.value}%);
-        }
-      }
-    `
-    document.head.appendChild(style)
-  }
-}
-
 onMounted(() => {
-  // 聚焦窗口以接收键盘事件
-  const el = document.querySelector('.update-window') as HTMLElement
-  if (el) el.focus()
+  // 聚焦窗口以接收 Escape / Enter 键盘快捷键。
+  const el = document.querySelector<HTMLElement>('.update-window')
+  el?.focus()
 
-  // 监听主进程发送的更新信息
+  // 监听主进程下发的更新信息与下载状态事件。
   stopUpdateListeners.push(
     window.electron.ipcRenderer.on(
       'update-info',
@@ -562,689 +711,44 @@ onMounted(() => {
     })
   )
 
-  // 请求更新信息
+  // 请求主进程推送当前更新信息。
   window.electron?.ipcRenderer.send('updater:window-ready')
-
-  // 初始化窗口材质
-  if (window.ztools?.getWindowMaterial) {
-    window.ztools
-      .getWindowMaterial()
-      .then((material) => {
-        document.documentElement.setAttribute('data-material', material)
-        applyAcrylicOverlay()
-      })
-      .catch((err) => {
-        console.error('获取窗口材质失败:', err)
-      })
-  }
-
-  // 监听亚克力透明度更新
-  if (window.ztools?.onUpdateAcrylicOpacity) {
-    window.ztools.onUpdateAcrylicOpacity((data) => {
-      acrylicLightOpacity.value = data.lightOpacity
-      acrylicDarkOpacity.value = data.darkOpacity
-      applyAcrylicOverlay()
-    })
-  }
-
-  // 监听系统主题变化
-  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
-    applyAcrylicOverlay()
-  })
 })
 
 onBeforeUnmount(() => {
+  // 清理所有 IPC 监听。
   stopUpdateListeners.forEach((stop) => stop())
+  stopUpdateListeners.length = 0
 })
 </script>
 
 <style>
-/* 全局样式覆盖 */
-html,
-body,
-#updater-app {
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  padding: 0;
-  overflow: hidden;
-  background: transparent;
-  font-family:
-    -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+/* 置于 @layer base，避免覆盖 Tailwind CSS v4 utilities 层，并复用 style.css 的原生材质叠色。 */
+@layer base {
+  #updater-app {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+  }
 }
-</style>
 
-<style scoped>
 .update-window {
-  box-sizing: border-box;
-  width: 100vw;
-  height: 100vh;
-  display: flex;
-  flex-direction: column;
-  background: var(--bg-color);
-  overflow: hidden;
-  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.15);
-  border: 1px solid rgba(0, 0, 0, 0.1);
-  outline: none;
+  border: 1px solid var(--z-card-border);
+  box-shadow: var(--z-specular);
 }
 
-@media (prefers-color-scheme: dark) {
-  .update-window {
-    background: var(--bg-color);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    color: #e5e5e5;
-  }
-}
-
-/* 头部 */
-.header {
-  padding: 20px 24px;
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  border-bottom: 1px solid rgba(0, 0, 0, 0.06);
-  background: rgba(255, 255, 255, 0.5);
-  -webkit-app-region: drag;
-  user-select: none;
-}
-
-@media (prefers-color-scheme: dark) {
-  .header {
-    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
-    background: rgba(30, 30, 30, 0.5);
-  }
-}
-
-.header-icon {
-  width: 48px;
-  height: 48px;
-  border-radius: 12px;
-  /* background: linear-gradient(135deg, #3b82f6, #06b6d4); */
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  /* color: white; */
-  /* box-shadow: 0 4px 12px rgba(59, 130, 246, 0.3); */
-  object-fit: contain;
-}
-
-.header-info {
-  flex: 1;
-  min-width: 0;
-}
-
-.window-control {
-  flex: none;
-  width: 32px;
-  height: 32px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: none;
-  border-radius: 6px;
-  padding: 0;
-  background: transparent;
-  color: #666;
-  cursor: pointer;
-  -webkit-app-region: no-drag;
-  transition:
-    background-color 0.15s ease,
-    color 0.15s ease;
-}
-
-.window-control:hover {
-  background: rgba(0, 0, 0, 0.08);
-  color: #222;
-}
-
-.window-control:focus-visible {
-  outline: 2px solid rgba(59, 130, 246, 0.55);
-  outline-offset: 1px;
-}
-
-.minimize-button span {
-  width: 12px;
-  height: 1.5px;
-  border-radius: 1px;
-  background: currentColor;
-}
-
-@media (prefers-color-scheme: dark) {
-  .window-control {
-    color: #aaa;
-  }
-
-  .window-control:hover {
-    background: rgba(255, 255, 255, 0.1);
-    color: #fff;
-  }
-}
-
-.title {
-  font-size: 18px;
-  font-weight: 600;
-  margin-bottom: 4px;
-}
-
-.subtitle {
-  font-size: 13px;
-  color: #666;
-}
-
-@media (prefers-color-scheme: dark) {
-  .subtitle {
-    color: #999;
-  }
-}
-
-/* 内容区域 */
-.content {
-  flex: 1;
-  padding: 2px 0; /* 给滚动条留点位置 */
-  overflow-y: auto;
-  position: relative;
-}
-
-.changelog {
-  padding: 20px 24px;
-  font-size: 14px;
-  line-height: 1.6;
-}
-
-.impact-banner {
-  margin: 14px 24px 0;
-  padding: 10px 12px;
+.os-windows[data-material='acrylic'] .update-window,
+.os-linux .update-window {
   border-radius: 8px;
-  border: 1px solid rgba(59, 130, 246, 0.25);
-  background: rgba(59, 130, 246, 0.06);
-  font-size: 12px;
-  line-height: 1.5;
 }
 
-.impact-banner.low,
-.impact-banner.up-to-date {
-  border-color: rgba(16, 185, 129, 0.28);
-  background: rgba(16, 185, 129, 0.08);
+/* Windows 实色模式去除更新窗口外框圆角，避免 Win10 直角窗露出四角底色。 */
+.os-windows[data-material='none'] .update-window {
+  border-radius: 0;
 }
 
-.impact-banner.medium {
-  border-color: rgba(245, 158, 11, 0.35);
-  background: rgba(245, 158, 11, 0.08);
-}
-
-.impact-banner.high {
-  border-color: rgba(239, 68, 68, 0.32);
-  background: rgba(239, 68, 68, 0.08);
-}
-
-.impact-banner-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.impact-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 600;
-  color: #1d4ed8;
-  background: rgba(59, 130, 246, 0.14);
-}
-
-.impact-badge.low,
-.impact-badge.up-to-date {
-  color: #047857;
-  background: rgba(16, 185, 129, 0.18);
-}
-
-.impact-badge.medium {
-  color: #b45309;
-  background: rgba(245, 158, 11, 0.18);
-}
-
-.impact-badge.high {
-  color: #b91c1c;
-  background: rgba(239, 68, 68, 0.18);
-}
-
-.impact-title {
-  font-weight: 600;
-  color: #1f2937;
-}
-
-.ignore-official-btn {
-  margin-left: auto;
-  padding: 2px 8px;
-  border-radius: 5px;
-  border: 1px solid rgba(0, 0, 0, 0.14);
-  background: rgba(255, 255, 255, 0.72);
-  color: #4b5563;
-  font-size: 11px;
-  cursor: pointer;
-  transition: all 0.15s ease;
-}
-
-.ignore-official-btn:hover {
-  background: rgba(255, 255, 255, 0.96);
-  color: #111827;
-}
-
-.impact-summary {
-  margin: 6px 0 0;
-  color: #374151;
-}
-
-.impact-overlap {
-  margin-top: 4px;
-  font-size: 11px;
-  color: #6b7280;
-  word-break: break-all;
-}
-
-@media (prefers-color-scheme: dark) {
-  .impact-title {
-    color: #f3f4f6;
-  }
-
-  .impact-badge.low,
-  .impact-badge.up-to-date {
-    color: #6ee7b7;
-  }
-
-  .impact-badge.medium {
-    color: #fcd34d;
-  }
-
-  .impact-badge.high {
-    color: #fca5a5;
-  }
-
-  .ignore-official-btn {
-    border-color: rgba(255, 255, 255, 0.16);
-    background: rgba(30, 30, 30, 0.72);
-    color: #d1d5db;
-  }
-
-  .ignore-official-btn:hover {
-    background: rgba(55, 65, 81, 0.85);
-    color: #fff;
-  }
-
-  .impact-summary {
-    color: #d1d5db;
-  }
-
-  .impact-overlap {
-    color: #9ca3af;
-  }
-}
-
-.changelog :deep(a) {
-  text-decoration-thickness: 1px;
-  text-underline-offset: 2px;
-}
-
-@media (prefers-color-scheme: dark) {
-  .changelog :deep(a),
-  .changelog :deep(a:visited) {
-    color: #9ec5ff;
-    text-decoration-color: rgba(158, 197, 255, 0.72);
-  }
-
-  .changelog :deep(a:hover) {
-    color: #c2d9ff;
-    text-decoration-color: currentColor;
-  }
-
-  .changelog :deep(a:focus-visible) {
-    border-radius: 2px;
-    outline: 2px solid rgba(158, 197, 255, 0.78);
-    outline-offset: 2px;
-  }
-}
-
-/* Markdown样式适配 */
-:deep(h1),
-:deep(h2),
-:deep(h3) {
-  margin-top: 1.5em;
-  margin-bottom: 0.5em;
-  font-weight: 600;
-  color: #333;
-}
-
-@media (prefers-color-scheme: dark) {
-  :deep(h1),
-  :deep(h2),
-  :deep(h3) {
-    color: #e5e5e5;
-  }
-}
-
-:deep(h1):first-child,
-:deep(h2):first-child {
-  margin-top: 0;
-}
-
-:deep(ul),
-:deep(ol) {
-  padding-left: 20px;
-  margin: 0.5em 0;
-}
-
-:deep(li) {
-  margin-bottom: 4px;
-  color: #444;
-}
-
-@media (prefers-color-scheme: dark) {
-  :deep(li) {
-    color: #ccc;
-  }
-}
-
-:deep(code) {
-  background: rgba(0, 0, 0, 0.05);
-  padding: 2px 6px;
-  border-radius: 4px;
-  font-family: monospace;
-  font-size: 0.9em;
-}
-
-@media (prefers-color-scheme: dark) {
-  :deep(code) {
-    background: rgba(255, 255, 255, 0.1);
-  }
-}
-
-/* 底部按钮 */
-.footer {
-  padding: 16px 24px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  border-top: 1px solid rgba(0, 0, 0, 0.06);
-  background: rgba(255, 255, 255, 0.5);
-}
-
-.footer-actions {
-  flex: none;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 12px;
-}
-
-.footer-main {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.source-area {
-  min-width: 0;
-  flex: 1;
-}
-
-.source-selector {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.source-select-control {
-  position: relative;
-  min-width: 0;
-  flex: 1;
-  max-width: 176px;
-}
-
-.source-label {
-  flex: none;
-  color: #555;
-  font-size: 12px;
-}
-
-.source-selector select {
-  box-sizing: border-box;
-  width: 100%;
-  min-width: 100px;
-  max-width: 100%;
-  height: 32px;
-  padding: 0 26px 0 10px;
-  border: 1px solid rgba(0, 0, 0, 0.14);
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.7);
-  color: #333;
-  font-size: 12px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  outline: none;
-  cursor: pointer;
-}
-
-.source-selector select.has-help {
-  padding-right: 48px;
-}
-
-.source-selector select:focus {
-  border-color: #3b82f6;
-}
-
-.source-selector select:disabled {
-  cursor: default;
-  opacity: 0.65;
-}
-
-.source-help {
-  position: absolute;
-  top: 50%;
-  right: 27px;
-  z-index: 1;
-  box-sizing: border-box;
-  width: 16px;
-  height: 16px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid rgba(0, 0, 0, 0.28);
-  border-radius: 50%;
-  padding: 0;
-  appearance: none;
-  background: transparent;
-  color: #666;
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  cursor: help;
-  transform: translateY(-50%);
-}
-
-.source-help:focus-visible {
-  outline: 2px solid rgba(59, 130, 246, 0.45);
-  outline-offset: 2px;
-}
-
-.source-tooltip {
-  position: absolute;
-  left: 50%;
-  bottom: calc(100% + 10px);
-  box-sizing: border-box;
-  width: 250px;
-  padding: 9px 11px;
-  border-radius: 6px;
-  background: rgba(34, 34, 34, 0.96);
-  color: #fff;
-  font-size: 11px;
-  font-weight: 400;
-  line-height: 1.5;
-  opacity: 0;
-  pointer-events: none;
-  transform: translate(-40%, 4px);
-  transition:
-    opacity 0.15s ease,
-    transform 0.15s ease;
-}
-
-.source-tooltip::after {
-  content: '';
-  position: absolute;
-  left: 40%;
-  top: 100%;
-  border: 5px solid transparent;
-  border-top-color: rgba(34, 34, 34, 0.96);
-  transform: translateX(-50%);
-}
-
-.source-help:hover .source-tooltip,
-.source-help:focus .source-tooltip {
-  opacity: 1;
-  transform: translate(-40%, 0);
-}
-
-.update-status {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  color: #555;
-  font-size: 12px;
-}
-
-.update-status.error {
-  color: #dc2626;
-}
-
-.status-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-
-.progress-track {
-  height: 6px;
-  overflow: hidden;
-  border-radius: 3px;
-  background: rgba(0, 0, 0, 0.09);
-}
-
-.progress-bar {
-  height: 100%;
-  border-radius: inherit;
-  background: #3b82f6;
-  transition: width 0.2s ease;
-}
-
-.progress-bar.indeterminate {
-  width: 35%;
-  animation: update-progress-indeterminate 1.2s ease-in-out infinite;
-}
-
-@keyframes update-progress-indeterminate {
-  from {
-    transform: translateX(-110%);
-  }
-  to {
-    transform: translateX(300%);
-  }
-}
-
-@media (prefers-color-scheme: dark) {
-  .footer {
-    border-top: 1px solid rgba(255, 255, 255, 0.06);
-    background: rgba(30, 30, 30, 0.5);
-  }
-
-  .source-label {
-    color: #bbb;
-  }
-
-  .source-selector select {
-    border-color: rgba(255, 255, 255, 0.14);
-    background: rgba(30, 30, 30, 0.72);
-    color: #e5e5e5;
-  }
-
-  .source-help {
-    border-color: rgba(255, 255, 255, 0.32);
-    color: #bbb;
-  }
-}
-
-.btn {
-  min-width: 92px;
-  padding: 8px 20px;
-  border-radius: 6px;
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: all 0.2s;
-  border: none;
-  outline: none;
-  white-space: nowrap;
-  -webkit-app-region: no-drag;
-}
-
-.btn:disabled {
-  cursor: default;
-  opacity: 0.65;
-}
-
-.cancel {
-  background: transparent;
-  color: #666;
-  border: 1px solid rgba(0, 0, 0, 0.1);
-}
-
-.cancel:hover:not(:disabled) {
-  background: rgba(0, 0, 0, 0.05);
-  color: #333;
-}
-
-@media (prefers-color-scheme: dark) {
-  .cancel {
-    color: #999;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-  }
-  .cancel:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.05);
-    color: #fff;
-  }
-}
-
-.confirm {
-  min-width: 118px;
-  background: #3b82f6;
-  color: white;
-}
-
-.confirm:hover:not(:disabled) {
-  background: #2563eb;
-}
-
-.confirm:active:not(:disabled) {
-  background: #1d4ed8;
-}
-
-@media (prefers-color-scheme: dark) {
-  .update-status {
-    color: #bbb;
-  }
-
-  .update-status.error {
-    color: #f87171;
-  }
-
-  .progress-track {
-    background: rgba(255, 255, 255, 0.12);
-  }
+/* Linux 共享 style.css 将 body 设为透明以配合模糊层，非透明更新窗口由外壳直接承载画布底色。 */
+.os-linux .update-window {
+  background-color: var(--z-canvas);
 }
 </style>

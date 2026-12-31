@@ -31,7 +31,9 @@ test('万条名称在真实 IPC 与 Worker 链路中返回完整排名并记录�
     })
     const page = await app.firstWindow()
     await expect(page.locator('.search-input')).toBeVisible()
-    const report = await page.evaluate(async (dataRoot) => {
+    const report = await page.evaluate(async () => {
+      // 基准只查询，不启动这些指令。夹具路径与 Windows 临时目录长度无关。
+      const fixturePrefix = 'ztools-benchmark-fixture/'
       const labels = [
         '微信',
         '微信 OCR',
@@ -44,12 +46,11 @@ test('万条名称在真实 IPC 与 Worker 链路中返回完整排名并记录�
         '长截图',
         '重行长乐重行长乐'
       ]
-      // 所有启动目标均为临时路径，仅进行名称查询，绝不执行这些合成目标。
       const saved = await window.ztools.dbPut(
         'local-shortcuts',
         Array.from({ length: 10000 }, (_, i) => ({
           name: labels[i % labels.length] + String(i).padStart(5, '0'),
-          path: dataRoot + '/fixture/' + i,
+          path: fixturePrefix + i,
           type: 'file'
         }))
       )
@@ -77,7 +78,7 @@ test('万条名称在真实 IPC 与 Worker 链路中返回完整排名并记录�
           if (result.error) throw new Error(result.error)
           if (i >= 5) samples.push(performance.now() - started)
           hits = result.bestSearchResults.filter((item) =>
-            item.path.startsWith(dataRoot + '/fixture/')
+            item.path.startsWith(fixturePrefix)
           ).length
           // 基准没有展示生命周期，消费完立即释放执行快照，避免测量结果保留成本。
           window.ztools.commands.releaseSearch(result.sessionId, result.requestId)
@@ -86,7 +87,7 @@ test('万条名称在真实 IPC 与 Worker 链路中返回完整排名并记录�
         results[kind] = { hits, p50: samples[12], p95: samples[23], p99: samples[24] }
       }
       return { fixtureNames: 10000, catalogNames, samplesPerCategory: 25, results }
-    }, dataRoot)
+    })
     expect(report.results.chinese.hits).toBe(2000)
     expect(report.results.full.hits).toBe(2000)
     expect(report.results.alternative.hits).toBe(1000)
@@ -124,8 +125,7 @@ test('统一搜索支持规则与别名更新、线程超时恢复，面板不�
       code: 'window',
       mainHide: true,
       cmds: [{ type: 'window', label: 'Window Command', match: { app: ['Fixture.app'] } }]
-    },
-    { code: 'dangerous', cmds: [{ type: 'regex', label: 'Slow Rule', match: '/^(a+)+$/' }] }
+    }
   ]
   let app: ElectronApplication | undefined
   await fs.mkdir(pluginRoot, { recursive: true })
@@ -205,6 +205,7 @@ test('统一搜索支持规则与别名更新、线程超时恢复，面板不�
       const probe = {
         original,
         releases: new Map<string, () => void>(),
+        replies: new Map<string, Promise<void>>(),
         resizeRequests: [] as number[],
         onResize: (_event: unknown, height: number) => {
           probe.resizeRequests.push(height)
@@ -215,14 +216,19 @@ test('统一搜索支持规则与别名更新、线程超时恢复，面板不�
       ipcMain.removeHandler('commands:query')
       ipcMain.handle('commands:query', async (event, request) => {
         const result = await original(event, request)
+        const query = request.context.searchQuery
         if (
           request.sessionId.startsWith('main-') &&
-          ['Quick C', 'Quick Co', 'Quick Com'].includes(request.context.searchQuery) &&
-          !probe.releases.has(request.context.searchQuery)
+          ['Quick C', 'Quick Co', 'Quick Com'].includes(query)
         ) {
-          await new Promise<void>((resolve) => {
-            probe.releases.set(request.context.searchQuery, resolve)
-          })
+          // 目录刷新可能再次发起同词查询，所有回复都要等到测试放行，避免提前替换点击目标。
+          if (!probe.replies.has(query)) {
+            probe.replies.set(
+              query,
+              new Promise<void>((resolve) => probe.releases.set(query, resolve))
+            )
+          }
+          await probe.replies.get(query)
         }
         return result
       })
@@ -393,13 +399,12 @@ test('统一搜索支持规则与别名更新、线程超时恢复，面板不�
       ['vsc', 'Visual Studio Code', ['V', 'S', 'C']]
     ] as Array<[string, string, string[]]>) {
       await page.locator('.search-input').fill(query)
-      await expect(
-        page
-          .locator('.app-item, .list-item')
-          .filter({ hasText: name })
-          .first()
-          .locator('.highlight')
-      ).toHaveText(marks)
+      // 本机 Windows 设置可能把夹具排到折叠区，先展开再校验真实高亮。
+      const item = page.locator('.app-item, .list-item').filter({ hasText: name }).first()
+      const expand = page.getByRole('button', { name: /最佳搜索结果.*展开/ })
+      await expect(item.or(expand).first()).toBeVisible()
+      if (!(await item.count()) && (await expand.isVisible())) await expand.click()
+      await expect(item.locator('.highlight')).toHaveText(marks)
     }
     // IPC 测量包含 renderer、主进程会话处理、Worker 以及返回序列化。
     const ipcSamples = await page.evaluate(async () => {
@@ -451,13 +456,30 @@ test('统一搜索支持规则与别名更新、线程超时恢复，面板不�
       page.locator('.app-item, .list-item').filter({ hasText: 'Renamed Alias' }).first()
     ).toBeVisible()
 
-    // 真实 Worker 执行灾难性回溯，主进程预算必须终止线程并恢复下一次查询。
+    // 仅让一次真实 Worker 查询返回不匹配的序号，稳定模拟未收到有效回复，避免依赖机器速度。
+    await app.evaluate(() => {
+      const { Worker } = process.getBuiltinModule('node:worker_threads')!
+      const postMessage = Worker.prototype.postMessage
+      /**
+       * 只干预测试请求，发出前即恢复原方法，后续目录恢复和查询走正常路径。
+       * @param args 工作线程消息和可选的转移列表。
+       * @returns 无返回值。
+       */
+      Worker.prototype.postMessage = function (...args: Parameters<typeof postMessage>): void {
+        const message = args[0]
+        if (message?.type === 'query' && message.request?.context.searchQuery === 'timeout-probe') {
+          Worker.prototype.postMessage = postMessage
+          args[0] = { ...message, id: -1 }
+        }
+        return postMessage.apply(this, args)
+      }
+    })
     const timeout = await page.evaluate(() =>
       window.ztools.commands.query({
         sessionId: 'test-timeout',
         requestId: 1,
         context: {
-          searchQuery: 'a'.repeat(28) + '!',
+          searchQuery: 'timeout-probe',
           pastedText: null,
           pastedImage: null,
           pastedFiles: null
@@ -567,59 +589,70 @@ test('统一搜索支持规则与别名更新、线程超时恢复，面板不�
       )
     }
 
-    // 用真实面板页面消费 A，暂不向它交付已经算出的 B，验证点击仍绑定 A 的窗口信息。
-    const panelOpening = app.waitForEvent('window')
-    await app.evaluate(({ BrowserWindow }, root) => {
-      const panel = new BrowserWindow({
-        width: 250,
-        height: 400,
-        show: true,
-        webPreferences: {
-          preload: root + '/out/preload/index.js',
-          contextIsolation: true,
-          nodeIntegration: false
-        }
-      })
-      ;(globalThis as any).__snapshotPanelId = panel.id
-      void panel.loadFile(root + '/out/renderer/super-panel.html')
+    // 由管理器创建面板，确保已交付的 A 不会被当作待发消息回收。
+    await app.evaluate(({ app }, root) => {
+      // 隔离原生选区捕获，避免向用户桌面发送 Ctrl+C 或 Cmd+C。
+      if (process.platform === 'win32' || process.platform === 'darwin') {
+        const platform = process.platform === 'darwin' ? 'mac' : 'win'
+        const load = process.getBuiltinModule('node:module')!.createRequire(root + '/package.json')
+        const native = load(root + '/resources/lib/' + platform + '/ztools_native.node')
+        native.simulateKeyboardTap = () => false
+        native.getActiveWindow = () => null
+      }
+      app.emit('second-instance', {}, ['--super-panel'], '', {})
     }, projectRoot)
-    const snapshotPanel = await panelOpening
-    await expect(snapshotPanel.locator('.super-panel')).toBeVisible()
-    await app.evaluate(({ BrowserWindow }) => {
-      BrowserWindow.fromId((globalThis as any).__snapshotPanelId)!.webContents.send(
-        'super-panel-data',
-        { type: 'pinned', commands: [], windowInfo: null }
-      )
-    })
+    await expect
+      .poll(() => app!.windows().some((win) => win.url().endsWith('/super-panel.html')))
+      .toBe(true)
+    const snapshotPanel = app.windows().find((win) => win.url().endsWith('/super-panel.html'))!
+    const panelWindow = await app.browserWindow(snapshotPanel)
+    await expect.poll(() => panelWindow.evaluate((win) => win.isVisible())).toBe(true)
     await expect(snapshotPanel.locator('.super-panel .empty-text')).toHaveText('暂无固定项目')
-    await app.evaluate(async ({ BrowserWindow, ipcMain }) => {
-      const panel = BrowserWindow.fromId((globalThis as any).__snapshotPanelId)!
-      const result = await (ipcMain as any)._invokeHandlers.get(
-        'super-panel:search-window-commands'
-      )({ sender: panel.webContents }, { app: 'Fixture.app', title: 'Visible Window A' })
-      if (!result.results.some((item) => item.name === 'Window Command'))
-        throw new Error('面板窗口 A 未命中夹具')
-      // 测试窗口独立于管理器，消费它的待发队列后手动交付真实返回值，模拟已展示 A。
-      ipcMain.emit('super-panel:ready', { sender: panel.webContents })
-      panel.webContents.send('super-panel-window-commands-data', {
-        results: result.results,
-        snapshot: { sessionId: 'window', requestId: result.requestId }
+    await snapshotPanel.evaluate(() =>
+      window.ztools.superPanelSearchWindowCommands({
+        app: 'Fixture.app',
+        title: 'Visible Window A'
       })
-    })
-    await snapshotPanel.locator('[title="窗口匹配"]').click()
+    )
+    await snapshotPanel.getByRole('button', { name: '窗口匹配', exact: true }).click()
     const oldWindowCommand = snapshotPanel
       .locator('.window-match-panel .list-item')
       .filter({ hasText: 'Window Command' })
     await expect(oldWindowCommand).toBeVisible()
-    const newerWindowRequest = await app.evaluate(async ({ BrowserWindow, ipcMain }) => {
-      const panel = BrowserWindow.fromId((globalThis as any).__snapshotPanelId)!
-      const result = await (ipcMain as any)._invokeHandlers.get(
-        'super-panel:search-window-commands'
-      )({ sender: panel.webContents }, { app: 'Fixture.app', title: 'Pending Window B' })
-      // B 保持在管理器的待发队列，实际页面仍只展示 A 的命令与快照。
-      return result.requestId as number
+    // 抽屉打开后应能直接操作结果，也允许通过键盘访问关闭按钮再返回列表。
+    const matchList = snapshotPanel.getByRole('listbox', { name: '窗口匹配结果' })
+    await expect(matchList).toBeFocused()
+    await expect(matchList).toHaveAttribute('aria-activedescendant', 'window-match-option-0')
+    await snapshotPanel.keyboard.press('Shift+Tab')
+    await expect(snapshotPanel.getByRole('button', { name: '关闭窗口匹配' })).toBeFocused()
+    await snapshotPanel.keyboard.press('Tab')
+    await expect(matchList).toBeFocused()
+    const newerWindowRequest = await panelWindow.evaluate(async (win) => {
+      const contents: Electron.WebContents = win.webContents
+      const send = contents.send
+      /**
+       * 仅拦住 B 的结果推送，页面继续展示 A。
+       * @param channel 面板消息通道。
+       * @param args 转发的消息参数。
+       * @returns 无返回值。
+       */
+      contents.send = (channel, ...args) => {
+        if (channel !== 'super-panel-window-commands-data') send.call(contents, channel, ...args)
+      }
+      try {
+        // B 仍走真实面板 IPC 与 Worker，确认查询完成后再触发回车。
+        const result: { requestId: number; results: { name: string }[] } =
+          await contents.executeJavaScript(
+            "window.ztools.superPanelSearchWindowCommands({ app: 'Fixture.app', title: 'Pending Window B' })"
+          )
+        if (!result.results.some((item) => item.name === 'Window Command'))
+          throw new Error('面板窗口 B 未命中夹具')
+        return result.requestId
+      } finally {
+        contents.send = send
+      }
     })
-    await oldWindowCommand.click()
+    await snapshotPanel.keyboard.press('Enter')
     await expect
       .poll(async () => {
         try {
@@ -636,50 +669,55 @@ test('统一搜索支持规则与别名更新、线程超时恢复，面板不�
     await snapshotPanel.evaluate((requestId) => {
       window.ztools.superPanelReleaseSearch({ sessionId: 'window', requestId })
     }, newerWindowRequest)
-    await app.evaluate(({ BrowserWindow, ipcMain }) => {
-      const panel = BrowserWindow.fromId((globalThis as any).__snapshotPanelId)!
-      ipcMain.emit('super-panel:ready', { sender: panel.webContents })
-      // 清空实际展示触发页面释放 A，避免测试绕过新的消费生命周期。
-      panel.webContents.send('super-panel-window-commands-data', { results: [] })
+    await panelWindow.evaluate((win) => {
+      // 启动成功会隐藏面板，重新展示空列表并触发页面释放 A。
+      win.webContents.send('super-panel-data', { type: 'pinned', commands: [], windowInfo: null })
+      win.show()
+      win.focus()
     })
-    await snapshotPanel.locator('[title="窗口匹配"]').click()
+    await snapshotPanel.getByRole('button', { name: '窗口匹配', exact: true }).click()
+    await expect(snapshotPanel.locator('.window-match-panel')).toBeVisible()
     await expect(snapshotPanel.locator('.window-match-panel .list-item')).toHaveCount(0)
     await snapshotPanel.close()
-    await app.evaluate(() => {
-      delete (globalThis as any).__snapshotPanelId
-    })
 
-    const independent = await app.evaluate(async ({ BrowserWindow, ipcMain }) => {
-      const main = BrowserWindow.getAllWindows().find((window) =>
-        window.webContents.getURL().includes('/index.html')
-      )!
-      main.hide()
-      // 故意阻塞主窗口页面；主进程直接调用实际面板 IPC 适配器完成查询与启动。
-      const blocked = main.webContents.executeJavaScript(
-        'const stop = Date.now() + 5000; while (Date.now() < stop) {}'
-      )
-      const started = Date.now()
-      const invoke = (ipcMain as any)._invokeHandlers
-      const windowResult = await invoke.get('super-panel:search-window-commands')(
-        { sender: main.webContents },
-        { app: 'Fixture.app', title: 'Fixture Document' }
-      )
-      const command = windowResult.results.find((item) => item.name === 'Window Command')
-      if (!command) throw new Error('面板窗口规则未命中')
-      const launch = await invoke.get('super-panel:launch')({ sender: main.webContents }, command, {
-        sessionId: 'window',
-        requestId: windowResult.requestId
-      })
-      const elapsed = Date.now() - started
-      const visible = main.isVisible()
-      ipcMain.emit(
-        'super-panel:release-search',
-        { sender: main.webContents },
-        { sessionId: 'window', requestId: windowResult.requestId }
-      )
-      await blocked
-      return { launch, elapsed, visible }
-    })
+    // 直接定位主页面，避免遍历到正在销毁的面板。
+    const host = await app.browserWindow(page)
+    const independent = await app.evaluate(
+      async ({ BrowserWindow, ipcMain }, id) => {
+        const main = BrowserWindow.fromId(id)!
+        main.hide()
+        // 故意阻塞主窗口页面；主进程直接调用实际面板 IPC 适配器完成查询与启动。
+        const blocked = main.webContents.executeJavaScript(
+          'const stop = Date.now() + 5000; while (Date.now() < stop) {}'
+        )
+        const started = Date.now()
+        const invoke = (ipcMain as any)._invokeHandlers
+        const windowResult = await invoke.get('super-panel:search-window-commands')(
+          { sender: main.webContents },
+          { app: 'Fixture.app', title: 'Fixture Document' }
+        )
+        const command = windowResult.results.find((item) => item.name === 'Window Command')
+        if (!command) throw new Error('面板窗口规则未命中')
+        const launch = await invoke.get('super-panel:launch')(
+          { sender: main.webContents },
+          command,
+          {
+            sessionId: 'window',
+            requestId: windowResult.requestId
+          }
+        )
+        const elapsed = Date.now() - started
+        const visible = main.isVisible()
+        ipcMain.emit(
+          'super-panel:release-search',
+          { sender: main.webContents },
+          { sessionId: 'window', requestId: windowResult.requestId }
+        )
+        await blocked
+        return { launch, elapsed, visible }
+      },
+      await host.evaluate((win) => win.id)
+    )
     expect(independent.launch.success).toBe(true)
     expect(independent.elapsed).toBeLessThan(2500)
     expect(independent.visible).toBe(false)

@@ -1,5 +1,3 @@
-/* eslint-disable @typescript-eslint/explicit-function-return-type -- classic plugin scripts use JSDoc return types. */
-
 const {
   durationToMilliseconds,
   formatDuration,

@@ -5,6 +5,7 @@ import os from 'os'
 import path from 'path'
 import { StorageManager } from '../../src/main/core/storage/storageManager'
 import {
+  deleteMarketInstallRecords,
   getMarketInstallHistory,
   saveFirstMarketInstall
 } from '../../src/main/core/storage/marketInstallHistory'
@@ -344,7 +345,19 @@ describe('WebDAV 同步地址校验、HTTP 客户端与双端同步', () => {
       const configB = { ...configA, deviceId: 'device-b' }
       const onPull = vi.fn()
       clientB.on('pull', onPull)
-      await waitForSyncLive(clientB, () => clientB.start(configB))
+      // 首次写入失败必须进入错误状态，重试时再拉取原批次。
+      const write = vi.spyOn(dbB, 'applyRemoteChange').mockReturnValueOnce({
+        ok: false,
+        id: '',
+        message: '模拟本机写入失败'
+      })
+      await expect(waitForSyncLive(clientB, () => clientB.start(configB))).rejects.toThrow(
+        '模拟本机写入失败'
+      )
+      write.mockRestore()
+      expect(clientB.getState()).toBe('error')
+      expect(onPull).not.toHaveBeenCalled()
+      await waitForSyncLive(clientB, () => clientB.retryNow())
 
       // 个人中心靠拉取通知刷新列表，需同时核对事件和实际落盘结果。
       expect(getMarketInstallHistory(dbB)).toEqual([install])
@@ -357,12 +370,24 @@ describe('WebDAV 同步地址校验、HTTP 客户端与双端同步', () => {
         'mock-avatar-png-bytes'
       )
 
-      // 设备 B 删除插件文档后推送，设备 A 重新同步应同步删除。
+      // 设备 B 删除安装记录和插件文档，设备 A 落盘后通知个人中心刷新。
+      const onDelete = vi.fn()
+      clientA.on('pull', onDelete)
+      expect(deleteMarketInstallRecords(dbB, install.name)).toBe(true)
       dbB.remove('PLUGIN/demo-plugin/config')
       await waitForSyncLive(clientB, () => clientB.performSync())
 
       await waitForSyncLive(clientA, () => clientA.performSync())
       expect(dbA.get('PLUGIN/demo-plugin/config')).toBeNull()
+      expect(getMarketInstallHistory(dbA)).toEqual([])
+      expect(onDelete).toHaveBeenCalledWith(
+        expect.arrayContaining([
+          expect.objectContaining({
+            _id: `ZTOOLS/market-install-history/${install.name}/${install.installedAt}`,
+            _deleted: true
+          })
+        ])
+      )
     } finally {
       clientA.stop()
       clientB.stop()

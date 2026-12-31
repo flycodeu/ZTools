@@ -25,8 +25,10 @@ const mocks = vi.hoisted(() => {
     checkForkAndOfficialUpdates: vi.fn(),
     browserWindow: vi.fn(function () {
       const win = {
+        getNativeWindowHandle: vi.fn(() => Buffer.alloc(8)),
         webContents: {
           send: vi.fn(),
+          once: vi.fn(),
           on: vi.fn(),
           setWindowOpenHandler: vi.fn()
         },
@@ -96,10 +98,8 @@ vi.mock('../../src/main/api/shared/database.js', () => {
   }
 })
 
-vi.mock('../../src/main/managers/windowManager', () => ({
-  default: {
-    setQuitting: vi.fn()
-  }
+vi.mock('../../src/main/core/native/index.js', () => ({
+  WindowManager: { setNativeWindowRoundedCorners: vi.fn() }
 }))
 
 vi.mock('../../src/main/utils/windowMaterial', () => ({

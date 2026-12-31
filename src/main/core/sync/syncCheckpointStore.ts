@@ -1,5 +1,5 @@
 import type LmdbDatabase from '../lmdb/index'
-import type { FullChangeEntry } from './types'
+import type { FullChangeEntry, PullCursor } from './types'
 import {
   isOfficialSyncServerUrl,
   normalizeSyncServerUrl,
@@ -9,6 +9,7 @@ import {
 const CHECKPOINT_KEY = '_sync_checkpoint'
 
 export interface SyncCheckpoint {
+  page?: PullCursor
   uid?: string
   deviceId?: string
   serverUrl?: string
@@ -262,6 +263,7 @@ export class SyncCheckpointStore {
   private normalize(value: Partial<SyncCheckpoint>): SyncCheckpoint {
     return {
       uid: value.uid,
+      page: value.page,
       deviceId: value.deviceId,
       serverUrl: value.serverUrl,
       remotePullSeq: this.safeNumber(value.remotePullSeq),

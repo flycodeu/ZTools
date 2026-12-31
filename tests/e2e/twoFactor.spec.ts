@@ -59,6 +59,8 @@ async function openPlugin(
     }
   })
   try {
+    // 确认 Chromium 的系统密钥配置也使用隔离目录。
+    expect(await app.evaluate(({ app }) => app.getPath('sessionData'))).toBe(root)
     // 只有对话框绑定到正确的活动窗口才返回备份路径。
     await app.evaluate(({ BrowserWindow, dialog }, filePath) => {
       dialog.showSaveDialog = async (owner) => {
@@ -218,8 +220,10 @@ test('2FA 分组、账号持久化和加密备份恢复', async ({ browserName: 
     expect(await run(app, "return $('.account') === null")).toBe(true)
 
     // 冷启动后从同一隔离目录读取，排除只保存在内存的情况。
+    const firstProcess = app.process()
     await app.close()
     app = undefined
+    expect(firstProcess.exitCode).toBe(0)
     app = await openPlugin(root, backup, true)
     expect(await run(app, `return Boolean($('${customGroup}'))`)).toBe(true)
     await run(app, `$('${chatGPT}').click()`)

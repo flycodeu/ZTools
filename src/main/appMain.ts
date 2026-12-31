@@ -1,5 +1,5 @@
 import { platform } from '@electron-toolkit/utils'
-import { app, BrowserWindow, ipcMain, Menu, session, webContents } from 'electron'
+import { app, BrowserWindow, Menu, session, webContents } from 'electron'
 import log from 'electron-log'
 import path from 'path'
 import lmdbInstance, { storageManager } from './core/lmdb/lmdbInstance'
@@ -9,6 +9,7 @@ import appsAPI from './api/renderer/commands'
 import pluginsAPI from './api/renderer/plugins'
 import appWatcher from './appWatcher'
 import activityHeartbeatService from './core/activity/heartbeatService'
+import { OFFICIAL_ACCOUNT_DOCUMENT_ID } from './core/account/officialAccountService'
 import {
   ensureMacAccessibilityPermission,
   focusAccessibilityPermissionWindow,
@@ -19,83 +20,34 @@ import {
   isLegacyImportWindowActive
 } from './core/firstRunStorageImport'
 import floatingBallManager from './core/floatingBallManager'
+import floatingOverlayWindowManager from './core/floatingOverlayWindowManager'
+import detachedWindowManager from './core/detachedWindowManager'
+import dndManager from './core/dndManager.js'
 import httpServer from './core/httpServer'
 import mcpServer from './core/mcpServer'
 import { registerIconProtocolForSession, registerIconScheme } from './core/iconProtocol'
 import { getLogsPath } from './core/appData/appDataPaths'
 import { loadInternalPlugins } from './core/internalPluginLoader'
 import { useAppKitWindowCornerMask } from './core/native'
+import { windowsSettingsTasks } from './core/systemSettings/windowsSettingsTasks'
 import pluginManager from './managers/pluginManager'
 import windowManager from './managers/windowManager'
 import superPanelManager from './core/superPanelManager'
-import { normalizeMacWindowBackground, type MacWindowBackground } from '@shared/macWindowBackground'
+import { publishCurrentWindowBackground } from './bootstrap/windowBackground'
+import { wireHosts } from './bootstrap/wireHosts'
+import { syncWindowBlurSettings } from './utils/windowBlur'
 
 const isE2ETest = process.env.ZTOOLS_E2E === '1'
-
 // 待打开的 .zpx 文件路径（在 app.ready 之前收到的文件打开事件）
 let pendingZpxFile: string | null = null
 let applicationInitialized = false
 
-/**
- * 读取宿主窗口使用的 macOS 背景叠加色。
- * @returns 当前设备的浅色和深色背景配置
- */
-function readMacWindowBackground(): MacWindowBackground {
-  return normalizeMacWindowBackground(api.dbGet('settings-general')?.macWindowBackground)
-}
-
-/**
- * 将 macOS 背景叠加色发送给当前打开的宿主窗口。
- * @param background 当前需要显示的两套主题色值
- * @returns 无返回值
- */
-function broadcastMacWindowBackground(background: MacWindowBackground): void {
-  // 宿主窗口共用默认会话，插件页面的背景由插件自身控制。
-  for (const window of BrowserWindow.getAllWindows()) {
-    const contents = window.webContents
-    if (!contents.isDestroyed() && contents.session === session.defaultSession) {
-      contents.send('update-mac-window-background', background)
-    }
-  }
-}
-
-/**
- * 预览、保存或取消预览指定主题的 macOS 背景叠加色。
- * @param mode 要更新的主题
- * @param color 新 RGBA 色值，传入 null 时恢复已保存的背景
- * @param preview 是否仅更新窗口预览
- * @returns 无返回值
- * @throws 保存设备设置失败时抛出错误
- */
-export function updateMacWindowBackground(
-  mode: keyof MacWindowBackground,
-  color: string | null,
-  preview: boolean
-): void {
-  if (!platform.isMacOS || (mode !== 'light' && mode !== 'dark')) return
-
-  // 每次以设备配置为基准，只更新当前主题，保留另一主题及其他设置。
-  const settings = api.dbGet('settings-general') ?? {}
-  const saved = normalizeMacWindowBackground(settings.macWindowBackground)
-  const background =
-    color === null ? saved : normalizeMacWindowBackground({ ...saved, [mode]: color })
-  if (preview || color === null) {
-    broadcastMacWindowBackground(background)
-    return
-  }
-
-  // 只在编辑完成时持久化，由设备变更监听通知窗口。
-  const result = api.dbPut('settings-general', { ...settings, macWindowBackground: background })
-  if (!result?.ok) {
-    broadcastMacWindowBackground(saved)
-    throw new Error(result?.message || result?.error || '窗口背景色保存失败')
-  }
-}
+// 在创建窗口、构建托盘和初始化 API 前完成宿主装配。
+wireHosts()
 
 // macOS 在 ready 事件前隐藏 Dock 图标，避免应用启动期间短暂显示。
 if (platform.isMacOS) {
   app.dock?.hide()
-  ipcMain.handle('get-mac-window-background', readMacWindowBackground)
 
   /**
    * 为宿主和插件页面启用退出期间的卸载处理。
@@ -129,6 +81,30 @@ app.on('second-instance', (_event, argv) => {
   }
 
   if (focusAccessibilityPermissionWindow()) return
+
+  // --super-panel：无全局鼠标钩子的平台（如 Linux）可通过系统快捷键再次启动本程序，
+  // 在光标位置直接弹出超级面板。
+  if (argv.includes('--super-panel')) {
+    if (applicationInitialized && !dndManager.shouldIgnoreHotkeys()) {
+      console.log('[Main] 收到 --super-panel，在光标处弹出超级面板')
+      superPanelManager.openAtCursor()
+    } else {
+      console.log('[Main] 收到 --super-panel，但应用尚未初始化或处于游戏模式，忽略')
+    }
+    return
+  }
+
+  // --toggle：由系统级快捷键（Linux 下 GNOME 自定义快捷键）再次启动本程序时传入，
+  // 语义是「显示/隐藏切换」而非「总是显示」
+  if (argv.includes('--toggle')) {
+    if (applicationInitialized && !dndManager.shouldIgnoreHotkeys()) {
+      console.log('[Main] 收到 --toggle，切换主窗口显示状态')
+      windowManager.toggleWindowVisibility()
+    } else {
+      console.log('[Main] 收到 --toggle，但应用尚未初始化或处于游戏模式，忽略')
+    }
+    return
+  }
 
   // 当运行第二个实例时，焦点聚焦到这个实例
   if (applicationInitialized) windowManager.showWindow()
@@ -196,19 +172,45 @@ if (process.env.NODE_ENV !== 'production') {
 // app.commandLine.appendSwitch('disable-site-isolation-trials')
 // app.commandLine.appendSwitch('disable-web-security')
 
-// 导出函数供 API 使用
 /**
- * 更新主窗口使用的全局唤起快捷键。
+ * 移除宿主页面的刷新菜单项，并保留 macOS 的退出快捷键设置。
+ * @returns 无返回值。
  */
-export function updateShortcut(shortcut: string): boolean {
-  return windowManager.registerShortcut(shortcut)
-}
+function configureApplicationMenu(): void {
+  const menus = Menu.getApplicationMenu()?.items
+  if (!menus) return
 
-/**
- * 读取当前已经生效的全局唤起快捷键。
- */
-export function getCurrentShortcut(): string {
-  return windowManager.getCurrentShortcut()
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate(
+      menus.map((menu, index) => {
+        if (!menu.submenu) return menu
+        const items = menu.submenu.items
+
+        // 移除会重载宿主页面的菜单项，让搜索页和插件继续接收对应按键。
+        if (menu.role?.toLowerCase() === 'viewmenu') {
+          return {
+            label: menu.label,
+            role: menu.role,
+            submenu: Menu.buildFromTemplate(
+              items.filter(({ role }) => role !== 'reload' && role?.toLowerCase() !== 'forcereload')
+            )
+          }
+        }
+
+        // 保留原生退出菜单，将 ⌘Q 留给窗口和插件的快捷键处理。
+        if (platform.isMacOS && index === 0) {
+          return {
+            label: menu.label,
+            submenu: Menu.buildFromTemplate(
+              items.map((item) => (item.role === 'quit' ? { role: 'quit', accelerator: '' } : item))
+            )
+          }
+        }
+
+        return menu
+      })
+    )
+  )
 }
 
 /**
@@ -219,20 +221,7 @@ app.whenReady().then(async () => {
   // 在权限提示和首次运行引导创建窗口前切换原生圆角实现。
   useAppKitWindowCornerMask()
 
-  if (platform.isMacOS) {
-    // 保留原生退出菜单，将 ⌘Q 留给窗口和插件的快捷键处理。
-    const [appMenu, ...otherMenus] = Menu.getApplicationMenu()?.items ?? []
-    if (appMenu?.submenu) {
-      const submenu = Menu.buildFromTemplate(
-        appMenu.submenu.items.map((item) =>
-          item.role === 'quit' ? { role: 'quit', accelerator: '' } : item
-        )
-      )
-      Menu.setApplicationMenu(
-        Menu.buildFromTemplate([{ label: appMenu.label, submenu }, ...otherMenus])
-      )
-    }
-  }
+  configureApplicationMenu()
 
   // macOS 辅助功能权限检查和请求（如果未授权则弹窗提示）
   await ensureMacAccessibilityPermission()
@@ -252,17 +241,47 @@ app.whenReady().then(async () => {
   if (isE2ETest) {
     // 测试模式直接展示窗口，让自动化驱动无需依赖全局快捷键。
     mainWindow.once('ready-to-show', () => windowManager.showWindow())
+  } else if (mainWindow) {
+    /**
+     * 在主页面加载完毕后延迟预热隐藏浮层。
+     * @returns 无返回值。
+     */
+    const scheduleFloatingOverlayWarmup = (): void => {
+      floatingOverlayWindowManager.scheduleWarmup(() => windowManager.getMainWindow(), 300)
+    }
+
+    // 优先让主页面加载；若它已完成，直接开始计算预热延迟。
+    if (mainWindow.webContents.isLoading()) {
+      mainWindow.webContents.once('did-finish-load', scheduleFloatingOverlayWarmup)
+    } else {
+      scheduleFloatingOverlayWarmup()
+    }
   }
 
   // 初始化 API 和插件管理器
   if (mainWindow) {
     api.init(mainWindow, pluginManager)
-    // 通用设置是设备文档，隐藏期间修改或关闭模式也要立即调整定时器。
+    // 通用设置与账号资料均存储在设备文档中，变更时立即同步悬浮球头像及主窗口运行时状态。
     storageManager.getDeviceDb().on('local-change', ({ docId }) => {
+      if (
+        docId === OFFICIAL_ACCOUNT_DOCUMENT_ID ||
+        docId.startsWith('ZTOOLS/account-profile-cache:')
+      ) {
+        floatingBallManager.updateAccountAvatar()
+        return
+      }
       if (docId !== 'ZTOOLS/settings-general') return
+      pluginManager.refreshPluginCloseTimers()
       windowManager.scheduleMainWindowSleep()
       superPanelManager.refreshSleepSettings()
-      if (platform.isMacOS) broadcastMacWindowBackground(readMacWindowBackground())
+      publishCurrentWindowBackground()
+      // 始终取休眠唤醒后的当前实例，只同步已有快照的模糊参数，避免拍到可见主窗。
+      if (platform.isLinux) {
+        const currentMainWindow = windowManager.getMainWindow()
+        if (currentMainWindow) {
+          syncWindowBlurSettings(currentMainWindow, () => api.dbGet('settings-general'))
+        }
+      }
     })
     pluginManager.init(
       () => windowManager.getMainWindow(),
@@ -280,8 +299,8 @@ app.whenReady().then(async () => {
   // 注册全局快捷键
   if (!isE2ETest) windowManager.registerShortcut()
 
-  // 初始化悬浮球（从配置决定是否显示）
-  if (!isE2ETest) await floatingBallManager.init()
+  // 隔离测试同样注册真实悬浮球 IPC，空配置不会创建额外窗口。
+  await floatingBallManager.init()
 
   // 自动启动已配置的"跟随主程序同时启动运行"的插件
   if (mainWindow && !isE2ETest) {
@@ -351,23 +370,40 @@ app.on('will-quit', () => {
 })
 
 /**
- * 处理应用退出请求，允许 macOS 在重启时执行常规退出清理。
+ * 处理退出请求，在销毁窗口前等待 Windows 设置原生任务结束。
  * @param event Electron 退出事件。
  * @returns 无返回值。
  */
 app.on('before-quit', (event) => {
+  // 被拦截的快捷键只隐藏窗口，仍需继续加载设置目录。
+  if (platform.isWindows && (isE2ETest || windowManager.getQuitting()) && !event.defaultPrevented) {
+    windowsSettingsTasks.beforeQuit(event, () => app.quit())
+    if (event.defaultPrevented) return
+  }
+
   // 系统退出沿用 Electron 的窗口关闭流程，悬浮球需要先解除关闭拦截。
+  if (platform.isMacOS) detachedWindowManager.prepareForQuit()
   if (platform.isMacOS && !windowManager.getQuitting()) {
     windowManager.setQuitting(true)
     floatingBallManager.cleanup()
     return
   }
 
-  // 其余自动化退出由 Electron 关闭窗口。
-  if (isE2ETest) return
+  // 自动化实例也可能启用悬浮球，先解除其关闭拦截，再交给 Electron 退出。
+  if (isE2ETest) {
+    floatingBallManager.cleanup()
+    return
+  }
 
   if (!windowManager.getQuitting()) {
-    // 非 macOS 保留原有的快捷键退出拦截。
+    // Linux 的系统注销、软件包升级和 kill 都通过退出请求传达，
+    // 必须放行，否则进程会一直驻留并阻塞注销/卸载流程。
+    if (platform.isLinux) {
+      windowManager.setQuitting(true)
+      return
+    }
+
+    // Windows 保留原有的快捷键退出拦截。
     event.preventDefault()
     console.log('[Main] 阻止了 Command+Q 退出，请使用托盘菜单退出')
     const hasActivePlugin = pluginManager.getCurrentPluginPath() !== null
@@ -394,6 +430,10 @@ app.on('before-quit', (event) => {
   }
 })
 
+/**
+ * 在应用重新激活时恢复休眠主窗口，或在没有可用窗口时重建主窗口。
+ * @returns 无返回值。
+ */
 app.on('activate', () => {
   if (focusAccessibilityPermissionWindow()) return
 
@@ -401,7 +441,14 @@ app.on('activate', () => {
 
   if (windowManager.isMainWindowSleeping()) {
     windowManager.showWindow()
-  } else if (BrowserWindow.getAllWindows().length === 0) {
+    return
+  }
+  // 隐藏浮层只是复用缓存；主窗口和分离窗口仍阻止重复创建。
+  if (
+    BrowserWindow.getAllWindows().every(
+      (win) => !win.isVisible() && floatingOverlayWindowManager.isOverlayWindow(win)
+    )
+  ) {
     windowManager.createWindow()
   }
 })

@@ -1,5 +1,3 @@
-/* eslint-disable @typescript-eslint/explicit-function-return-type -- classic plugin scripts use JSDoc return types. */
-
 /**
  * 将辅助函数限制在私有作用域后发布给时间戳插件页面。
  * @returns {void} 无返回值。

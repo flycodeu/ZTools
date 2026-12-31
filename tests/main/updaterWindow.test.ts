@@ -14,14 +14,17 @@ const mocks = vi.hoisted(() => {
     const handlers = new Map<string, () => void>()
     const win = {
       options,
+      getNativeWindowHandle: vi.fn(() => Buffer.alloc(8)),
       webContents: {
         send: vi.fn(),
+        once: vi.fn(),
         on: vi.fn((event: string, handler: IPCListener) => navigationListeners.set(event, handler)),
         setWindowOpenHandler: vi.fn((handler: (details: { url: string }) => unknown) => {
           windowOpenHandler.current = handler
         })
       },
       isDestroyed: vi.fn(() => false),
+      isVisible: vi.fn(() => false),
       loadURL: vi.fn(),
       loadFile: vi.fn(),
       show: vi.fn(),
@@ -104,10 +107,8 @@ vi.mock('../../src/main/api/shared/database.js', () => ({
   }
 }))
 
-vi.mock('../../src/main/managers/windowManager', () => ({
-  default: {
-    setQuitting: vi.fn()
-  }
+vi.mock('../../src/main/core/native/index.js', () => ({
+  WindowManager: { setNativeWindowRoundedCorners: vi.fn() }
 }))
 
 vi.mock('../../src/main/utils/windowMaterial', () => ({
@@ -121,10 +122,14 @@ vi.mock('../../src/main/api/forkUpdateAnalyzer', () => ({
 }))
 
 import { UpdaterAPI } from '../../src/main/api/updater'
+import createPlatformUpdater from '@platform-updater'
 import databaseAPI from '../../src/main/api/shared/database.js'
 import { checkForkAndOfficialUpdates } from '../../src/main/api/forkUpdateAnalyzer'
 
 describe('updater window controls', () => {
+  const prepareQuit = vi.fn()
+  let updater: UpdaterAPI
+
   beforeEach(() => {
     vi.clearAllMocks()
     vi.useFakeTimers()
@@ -134,6 +139,8 @@ describe('updater window controls', () => {
     mocks.navigationListeners.clear()
     mocks.latestWindow.current = null
     mocks.windowOpenHandler.current = null
+    updater = new UpdaterAPI()
+    updater.setBeforeQuitForInstall(prepareQuit)
   })
 
   afterEach(() => {
@@ -144,7 +151,6 @@ describe('updater window controls', () => {
 
   it('checks the update catalog on startup and every 30 minutes without heartbeat responses', async () => {
     vi.stubEnv('ZTOOLS_E2E', '0')
-    const updater = new UpdaterAPI()
     updater.init({ webContents: { send: vi.fn() } } as any)
     await vi.advanceTimersByTimeAsync(0)
     expect(checkForkAndOfficialUpdates).toHaveBeenCalledTimes(1)
@@ -169,7 +175,6 @@ describe('updater window controls', () => {
   it('keeps automatic checks off when disabled while allowing manual checks', async () => {
     vi.stubEnv('ZTOOLS_E2E', '0')
     vi.mocked(databaseAPI.dbGet).mockReturnValue({ autoCheckUpdate: false })
-    const updater = new UpdaterAPI()
     updater.init({ webContents: { send: vi.fn() } } as any)
     await vi.advanceTimersByTimeAsync(30 * 60 * 1000)
     expect(checkForkAndOfficialUpdates).not.toHaveBeenCalled()
@@ -188,7 +193,6 @@ describe('updater window controls', () => {
           resolveUpdate = resolve
         })
     )
-    const updater = new UpdaterAPI()
     updater.init({ webContents: { send: vi.fn() } } as any)
     updater.setAutoCheck(false)
     resolveUpdate(mocks.update)
@@ -198,7 +202,6 @@ describe('updater window controls', () => {
   })
 
   it('creates a minimizable window and minimizes it through IPC', async () => {
-    const updater = new UpdaterAPI()
     updater.init({ webContents: { send: vi.fn() } } as any)
 
     const result = await updater.checkUpdate()
@@ -206,6 +209,19 @@ describe('updater window controls', () => {
     expect(result.error).toBeUndefined()
     expect(result).toMatchObject({ success: true })
     expect(mocks.browserWindow).toHaveBeenCalledWith(expect.objectContaining({ minimizable: true }))
+    // 更新窗口加载后再显示，同时接收当前双源偏好和比对结果。
+    const win = mocks.latestWindow.current
+    expect(win.show).not.toHaveBeenCalled()
+    mocks.ipcListeners.get('updater:window-ready')?.()
+    expect(win.webContents.send).toHaveBeenCalledWith(
+      'update-info',
+      expect.objectContaining({
+        currentVersion: '3.1.0',
+        forkAnalysis: mocks.update.analysis,
+        preferences: { preferredUpdateSource: 'mine', ignoreOfficialUpdateNotice: false }
+      })
+    )
+    expect(win.show).toHaveBeenCalledOnce()
     const minimizeListener = mocks.ipcListeners.get('updater:minimize-window')
     expect(minimizeListener).toBeTypeOf('function')
 
@@ -215,7 +231,6 @@ describe('updater window controls', () => {
   })
 
   it('opens changelog links in the system browser without navigating the update window', async () => {
-    const updater = new UpdaterAPI()
     updater.init({ webContents: { send: vi.fn() } } as any)
     await updater.checkUpdate()
 
@@ -239,5 +254,12 @@ describe('updater window controls', () => {
     // 非网页协议必须被拦截，但不能交由操作系统执行。
     navigationListener?.({ preventDefault: vi.fn() }, 'file:///tmp/untrusted-release-note')
     expect(mocks.openExternal).toHaveBeenCalledTimes(2)
+  })
+  it('passes the bound quit hook to the platform updater for installation', () => {
+    updater.init({ webContents: { send: vi.fn() } } as any)
+    const [hooks] = vi.mocked(createPlatformUpdater).mock.calls[0]
+    expect(prepareQuit).not.toHaveBeenCalled()
+    hooks.onBeforeInstall()
+    expect(prepareQuit).toHaveBeenCalledOnce()
   })
 })

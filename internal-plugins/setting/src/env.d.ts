@@ -3,15 +3,32 @@
 
 import type { SearchWallpaperConfig } from '@shared/searchWallpaper'
 import type { ForkUpdateAnalysis, UpdatePreferences } from '@shared/updateSource'
-import type { MacWindowBackground } from '@shared/macWindowBackground'
-import type { MarketInstallRecord } from '@shared/marketInstallHistory'
+import type { GlassContextMenuBridge } from '@shared/contextMenu'
+import type { FloatingPopoverCallerBridge } from '@shared/floatingPopover'
+import type { WindowBackground } from '@shared/windowBackground'
+import type {
+  OfficialSyncPurchaseInput,
+  OfficialSyncSubscriptionResult
+} from '@shared/officialSyncSubscription'
+import type { ZCoinExchange } from '@shared/zCoin'
+import type { WeChatCashOrder, WeChatPaymentKind } from '@shared/wechatPayment'
+import type {
+  QuarkPromotion,
+  QuarkPromotionResult,
+  QuarkPromotionVerification,
+  QuarkPromotionVerificationInput
+} from '@shared/quarkPromotion'
+import type {
+  DeleteMarketInstallHistoryResult,
+  MarketInstallRecord,
+  MergeLocalMarketInstallResult
+} from '@shared/marketInstallHistory'
 import type {
   AiProviderInput,
   AiProviderMutationResult,
   AiProviderStore,
   OfficialAiProviderStatus,
   OfficialAiCreditAccount,
-  OfficialAiRechargeOrder,
   AiRemoteModel
 } from '@shared/aiProviderShared'
 
@@ -38,11 +55,41 @@ declare global {
       getPathForFile: (file: File) => string
       onThemeChange: (callback: (theme: { windowMaterial: 'acrylic' | 'none' }) => void) => void
       hideMainWindow: (isRestorePreWindow?: boolean) => boolean | Promise<boolean>
+      showMainWindow: () => boolean
+
+      // 剪贴板历史管理 API（对应 resources/preload.js 暴露的 window.ztools.clipboard）
+      clipboard: {
+        getHistory: (
+          page?: number,
+          pageSize?: number,
+          filter?: string,
+          options?: { type?: 'text' | 'image' | 'file'; projection?: 'full' | 'summary' }
+        ) => Promise<any>
+        search: (keyword: string) => Promise<any[]>
+        delete: (id: string) => Promise<{ success: boolean }>
+        clear: (type?: string) => Promise<{ success: boolean; count: number }>
+        getStatus: () => Promise<{
+          isRunning: boolean
+          itemCount: number
+          imageCount: number
+          imageStorageSize: number
+        }>
+        write: (id: string, shouldPaste?: boolean) => Promise<{ success: boolean }>
+        writeContent: (
+          data: { type: 'text' | 'image' | 'file'; content: string | string[] },
+          shouldPaste?: boolean
+        ) => Promise<{ success: boolean }>
+        updateConfig: (config: { retentionDays: number }) => Promise<{ success: boolean }>
+        onChange: (callback: (...args: any[]) => void) => Promise<void>
+      }
 
       internal: {
         // 数据库操作（主程序专用，直接操作 ZTOOLS 命名空间）
         dbPut: (key: string, data: any) => Promise<any>
         dbGet: (key: string) => Promise<any>
+        patchGeneralSettings: (
+          patch: Record<string, unknown>
+        ) => Promise<{ ok?: boolean; error?: boolean; message?: string }>
 
         // 插件管理
         getPlugins: () => Promise<
@@ -140,6 +187,11 @@ declare global {
 
         // 插件市场
         getMarketInstallHistory: () => Promise<MarketInstallRecord[]>
+        deleteMarketInstallHistory: (
+          username: string,
+          names: string[]
+        ) => Promise<DeleteMarketInstallHistoryResult>
+        mergeLocalMarketInstallHistory: (username: string) => Promise<MergeLocalMarketInstallResult>
         fetchPluginMarket: () => Promise<{
           success: boolean
           data?: any
@@ -373,12 +425,16 @@ declare global {
           success: boolean
           error?: string
         }>
-        onHotkeyRecorded: (callback: (shortcut: string) => void) => void
+        onHotkeyRecorded: (callback: (shortcut: string) => void) => () => void
 
         // 窗口和设置
         setWindowOpacity: (opacity: number) => Promise<void>
-        updateMacWindowBackground: (
-          mode: keyof MacWindowBackground,
+        getWindowBackground: () => Promise<Partial<WindowBackground>>
+        onUpdateWindowBackground: (
+          callback: (background: Partial<WindowBackground>) => void
+        ) => () => void
+        updateWindowBackground: (
+          mode: keyof WindowBackground,
           color: string | null,
           preview: boolean
         ) => Promise<void>
@@ -421,7 +477,6 @@ declare global {
         updateLocalAppSearch: (enabled: boolean) => Promise<void>
         updateRecentRows: (rows: number) => Promise<void>
         updatePinnedRows: (rows: number) => Promise<void>
-        updateClipboardConfig: (config: { retentionDays: number }) => Promise<void>
         updateSearchMode: (searchMode: 'aggregate' | 'list') => Promise<void>
         updateTabKeyFunction: (mode: 'navigate' | 'target-command') => Promise<void>
         updateTabTarget: (target: string) => Promise<void>
@@ -429,12 +484,17 @@ declare global {
         updateFloatingBallDoubleClickCommand: (command: string) => Promise<void>
         setTheme: (theme: string) => Promise<void>
         updatePrimaryColor: (primaryColor: string, customColor?: string) => Promise<void>
+        showGlassContextMenu: GlassContextMenuBridge['showGlassContextMenu']
+        closeGlassContextMenu: GlassContextMenuBridge['closeGlassContextMenu']
+        openFloatingPopover: FloatingPopoverCallerBridge['openFloatingPopover']
+        syncFloatingPopover: FloatingPopoverCallerBridge['syncFloatingPopover']
+        closeFloatingPopover: FloatingPopoverCallerBridge['closeFloatingPopover']
+        onFloatingPopoverEvent: FloatingPopoverCallerBridge['onFloatingPopoverEvent']
         setTrayIconVisible: (visible: boolean) => Promise<void>
         setGameMode: (v: boolean) => Promise<void>
         setIgnoreHotkeysOnFullscreen: (v: boolean) => Promise<void>
         setFloatingBallEnabled: (enabled: boolean) => Promise<{ success: boolean }>
-        setFloatingBallLetter: (letter: string) => Promise<{ success: boolean }>
-        getFloatingBallLetter: () => Promise<string>
+        onFloatingBallEnabledChanged: (callback: (enabled: boolean) => void) => () => void
         setLaunchAtLogin: (enable: boolean) => Promise<void>
         getLaunchAtLogin: () => Promise<boolean>
         setProxyConfig: (config: { enabled: boolean; url: string }) => Promise<{
@@ -487,6 +547,9 @@ declare global {
 
         // 定时任务
         getScheduledTasks: () => Promise<import('@shared/scheduledTasks').ScheduledTaskView[]>
+        previewScheduledTask: (
+          schedule: import('@shared/scheduledTasks').ScheduledTaskSchedule
+        ) => Promise<{ times: number[]; error?: string }>
         saveScheduledTask: (
           draft: import('@shared/scheduledTasks').ScheduledTaskDraft
         ) => Promise<{ success: boolean; error?: string }>
@@ -814,39 +877,69 @@ declare global {
           checkin?: import('@shared/aiProviderShared').OfficialAiCheckinStatus
           error?: string
         }>
-        syncCreateAIRechargeOrder: (amount: string) => Promise<{
+        syncCreateWeChatOrder: (
+          uid: string,
+          kind: WeChatPaymentKind,
+          amount: number,
+          requestKey: string
+        ) => Promise<{
           success: boolean
-          order?: OfficialAiRechargeOrder
+          data?: WeChatCashOrder
           error?: string
         }>
-        syncGetAIRechargeOrder: (orderId: string) => Promise<{
+        syncGetWeChatOrder: (
+          uid: string,
+          kind: WeChatPaymentKind,
+          id: string
+        ) => Promise<{
           success: boolean
-          order?: OfficialAiRechargeOrder
+          data?: WeChatCashOrder
           error?: string
         }>
-        syncOpenAIRechargeURL: (paymentUrl: string) => Promise<{
+        syncExchangeZCoins: (
+          uid: string,
+          amount: number,
+          requestKey: string
+        ) => Promise<{
           success: boolean
+          data?: ZCoinExchange
           error?: string
         }>
-        syncCloseAIRechargeWindow: () => Promise<{
+        syncGetZCoinExchange: (
+          uid: string,
+          id: string
+        ) => Promise<{
           success: boolean
+          data?: ZCoinExchange
           error?: string
         }>
+        syncGetOfficialSubscription: (uid: string) => Promise<OfficialSyncSubscriptionResult>
+        syncPurchaseOfficialSubscription: (
+          input: OfficialSyncPurchaseInput
+        ) => Promise<OfficialSyncSubscriptionResult>
         syncGetAccountProfile: () => Promise<{
           success: boolean
           profile?: {
             uid: string
             nickname?: string
             avatarUrl?: string
+            zCoinBalance?: number
+            linuxDoUsername?: string
           }
           error?: string
         }>
+        syncClaimQuarkPromotion: (uid: string) => Promise<QuarkPromotionResult<QuarkPromotion>>
+        syncVerifyQuarkPromotion: (
+          input: QuarkPromotionVerificationInput
+        ) => Promise<QuarkPromotionResult<QuarkPromotionVerification>>
         syncUploadAccountAvatar: (avatarPath: string) => Promise<{
           success: boolean
           profile?: {
             uid: string
             nickname?: string
             avatarUrl?: string
+            zCoinBalance?: number
+            linuxDoUsername?: string
           }
           error?: string
         }>
@@ -856,6 +949,8 @@ declare global {
             uid: string
             nickname?: string
             avatarUrl?: string
+            zCoinBalance?: number
+            linuxDoUsername?: string
           }
           error?: string
         }>
@@ -878,6 +973,9 @@ declare global {
           isNew?: boolean
           error?: string
         }>
+        syncLinuxDOAuth: (
+          request: import('@shared/linuxDOAuth').LinuxDOAuthRequest
+        ) => Promise<import('@shared/linuxDOAuth').LinuxDOAuthResponse>
         syncRetryNow: () => Promise<{
           success: boolean
           error?: string
@@ -1012,10 +1110,15 @@ declare global {
 
         // 超级面板
         updateSuperPanelConfig: (config: {
-          enabled: boolean
-          mouseButton: string
-          longPressMs: number
+          enabled?: boolean
+          mouseButton?: string
+          longPressMs?: number
         }) => Promise<{ success: boolean }>
+        getSuperPanelState: () => Promise<any[]>
+        mutateSuperPanelPinned: (
+          operation: import('@shared/commandService').PanelMutation
+        ) => Promise<import('@shared/commandService').PanelMutationResult>
+        onSuperPanelPinnedChanged: (callback: () => void) => () => void
         updateSuperPanelBlockedApps: (
           blockedApps: Array<{ app: string; bundleId?: string; label?: string }>
         ) => Promise<{ success: boolean }>

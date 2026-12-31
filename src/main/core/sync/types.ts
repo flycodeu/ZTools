@@ -1,11 +1,21 @@
 /**
- * WebSocket 同步系统类型定义
+ * WebSocket 和 WebDAV 同步类型定义
  */
 
 import type { EventEmitter } from 'events'
-import type { SyncRetryStatus } from './syncTaskStore'
 
 export type SyncProvider = 'official' | 'private' | 'webdav'
+
+/** 供各同步引擎向设置页报告的重试状态。 */
+export interface SyncRetryStatus {
+  pendingPushBatches: number
+  pendingUploads: number
+  pendingDownloads: number
+  failedPermanent: number
+  authRequired: number
+  lastError?: string
+  nextRetryAt?: number
+}
 
 /**
  * 同步配置
@@ -53,9 +63,25 @@ export interface FullChangeEntry extends ChangeEntry {
   docType?: 'doc'
 }
 
-export interface SyncFeatures {
-  revisionRetention?: boolean
-  snapshotPull?: boolean
+export interface PullCursor {
+  through: number
+  after: number
+  epoch: number
+  snapshot?: boolean
+  doc?: string
+  rev?: string
+  digest?: string
+  offset?: number
+}
+
+export interface PullPage {
+  type: 'pull_page'
+  seq: number
+  epoch: number
+  snapshot: boolean
+  next?: PullCursor
+  changes?: FullChangeEntry[]
+  fragment?: { digest: string; offset: number; data: string; final: boolean }
 }
 
 export interface RemoteCheckpointPayload {
@@ -80,9 +106,11 @@ export type ClientMessage =
       token: string
       deviceId: string
       deviceName?: string
+      pagedPull?: boolean
       protocolVersion?: number
     }
   | { type: 'pull'; since: number; snapshot?: boolean; protocolVersion?: number }
+  | { type: 'pull_page'; since: number; snapshot: boolean; cursor?: PullCursor }
   | { type: 'get_checkpoint'; checkpointId: string }
   | { type: 'put_checkpoint'; checkpoint: RemoteCheckpointPayload }
   | { type: 'push'; changes: FullChangeEntry[]; protocolVersion?: number }
@@ -91,30 +119,7 @@ export type ClientMessage =
 /**
  * 服务端 → 客户端消息
  */
-export type ServerMessage =
-  | {
-      type: 'auth_ok'
-      serverSeq: number
-      serverInstanceId?: string
-      protocolVersion?: number
-      syncEpoch?: number
-      features?: SyncFeatures
-    }
-  | {
-      type: 'changes'
-      changes: FullChangeEntry[]
-      seq: number
-      snapshot?: boolean
-      reset?: boolean
-      syncEpoch?: number
-    }
-  | { type: 'change'; change: FullChangeEntry }
-  | { type: 'push_ok'; seq: number }
-  | { type: 'push_missing'; message?: string; missingDigests: string[] }
-  | { type: 'checkpoint'; checkpoint: RemoteCheckpointPayload }
-  | { type: 'checkpoint_ok'; checkpoint: RemoteCheckpointPayload }
-  | { type: 'error'; message: string }
-  | { type: 'pong' }
+export type { ServerMessage } from '../../../shared/schemas/syncProtocol'
 
 /**
  * 同步客户端状态
@@ -126,6 +131,7 @@ export type SyncState =
   | 'pulling'
   | 'pushing'
   | 'live'
+  | 'subscription-required'
   | 'error'
 
 /**
@@ -140,7 +146,7 @@ export interface SyncResult {
 /**
  * WebDAV 远端同步索引清单中记录的单篇文档元数据。
  */
-export interface WebdavDocManifestEntry {
+interface WebdavDocManifestEntry {
   rev: string
   parentRev?: string | null
   revisionHistory?: string[]

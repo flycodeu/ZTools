@@ -179,9 +179,11 @@ async function checkOAuthLogin(provider: 'GitHub' | 'LINUX DO'): Promise<void> {
       await expect(linuxDOIcon).toBeVisible()
       await expect(linuxDOIcon.locator('rect[clip-path]')).toHaveCount(3)
       await expect(linuxDOIcon.locator('rect').last()).toHaveAttribute('fill', '#ffb003')
-      const bounds = await linuxDOIcon.boundingBox()
-      expect(bounds?.width).toBeCloseTo(16, 1)
-      expect(bounds?.height).toBeCloseTo(16, 1)
+      await expect(linuxDOIcon).toHaveAttribute('width', '16')
+      await expect(linuxDOIcon).toHaveAttribute('height', '16')
+      // 弹窗入场动画会缩放图标，等布局收敛后检查实际宽高。
+      await expect.poll(async () => (await linuxDOIcon.boundingBox())?.width).toBeCloseTo(16, 1)
+      await expect.poll(async () => (await linuxDOIcon.boundingBox())?.height).toBeCloseTo(16, 1)
     }
     const initPath = isGitHub ? '/api/auth/github/init-session' : '/api/auth/linuxdo/init-session'
     const authUrl = isGitHub
@@ -229,7 +231,10 @@ async function checkOAuthLogin(provider: 'GitHub' | 'LINUX DO'): Promise<void> {
       ])
     expect(bindingRequests).toHaveLength(0)
     bindingAuthorized = true
-    await expect(settings.getByText('@forum-user', { exact: true })).toBeVisible()
+    // 账号卡片也有同名徽标，绑定状态以账号安全区的记录为准。
+    await expect(
+      settings.getByLabel('账号安全').getByText('@forum-user', { exact: true })
+    ).toBeVisible()
     await expect(settings.getByRole('button', { name: '确认绑定' })).toHaveCount(0)
     expect(bindingRequests).toEqual([
       { authorization: 'Bearer member-token', sessionId: 'bind-state', pollToken: 'desktop-ticket' }

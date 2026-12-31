@@ -1,0 +1,18 @@
+{
+  "$schema": "../../../ztools-api-types/resource/ztools.schema.json",
+  "name": "two-factor",
+  "title": "2FA 管理",
+  "description": "分组管理动态验证码与加密备份",
+  "author": "ZTools",
+  "version": "1.0.0",
+  "main": "index.html",
+  "preload": "preload.js",
+  "logo": "shield.png",
+  "features": [
+    {
+      "code": "two-factor",
+      "explain": "管理账号与动态验证码",
+      "cmds": ["2FA", "2FA 管理", "TOTP", "动态验证码", "双重验证", "身份验证器"]
+    }
+  ]
+}

@@ -91,6 +91,8 @@ vi.mock('fs', () => ({
 
 import { writeClipboardFiles } from '../../src/main/utils/clipboardFiles'
 import clipboardManager from '../../src/main/managers/clipboardManager'
+import pluginManager from '../../src/main/managers/pluginManager'
+import lmdbInstance from '../../src/main/core/lmdb/lmdbInstance'
 
 async function triggerClipboardChange(): Promise<string | undefined> {
   await (clipboardManager as any).handleClipboardChange()
@@ -134,6 +136,17 @@ describe('clipboard type detection', () => {
     clipboardState.text = 'plain text'
 
     expect(await triggerClipboardChange()).toBe('text')
+  })
+
+  it.each([
+    'otpauth://totp/Example?secret=JBSWY3DPEHPK3PXP',
+    'JBSWY3DPEHPK3PXP',
+    'jbsw y3dp ehpk 3pxp'
+  ])('验证器密钥不进入历史记录或插件广播 #%#', async (text) => {
+    clipboardState.text = text
+    expect(await triggerClipboardChange()).toBeUndefined()
+    expect(lmdbInstance.promises.put).not.toHaveBeenCalled()
+    expect(pluginManager.sendPluginMessage).not.toHaveBeenCalled()
   })
 })
 

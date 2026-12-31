@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>2FA 管理</title>
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14" /></symbol>
+      <symbol id="grid" viewBox="0 0 24 24">
+        <rect x="3" y="3" width="7" height="7" rx="2" />
+        <rect x="14" y="3" width="7" height="7" rx="2" />
+        <rect x="3" y="14" width="7" height="7" rx="2" />
+        <rect x="14" y="14" width="7" height="7" rx="2" />
+      </symbol>
+      <symbol id="upload" viewBox="0 0 24 24">
+        <path d="M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M12 15V4m-5 5 5-5 5 5" />
+      </symbol>
+      <symbol id="download" viewBox="0 0 24 24">
+        <path d="M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4M12 3v12m-5-5 5 5 5-5" />
+      </symbol>
+      <symbol id="pen" viewBox="0 0 24 24">
+        <path d="m5 14 11-11a2 2 0 0 1 3 0l2 2a2 2 0 0 1 0 3L10 19l-7 2zM14 5l5 5" />
+      </symbol>
+      <symbol id="trash" viewBox="0 0 24 24">
+        <path d="M3 6h18m-16 0 1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14M9 6V3h6v3M10 10v7m4-7v7" />
+      </symbol>
+      <symbol id="duplicate" viewBox="0 0 24 24">
+        <rect x="8" y="8" width="12" height="13" rx="2" />
+        <path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2" />
+      </symbol>
+      <symbol id="magnify" viewBox="0 0 24 24">
+        <circle cx="10" cy="10" r="7" />
+        <path d="m15 15 6 6" />
+      </symbol>
+    </svg>
+    <aside>
+      <nav id="groups" aria-label="账号分组"></nav>
+      <footer>
+        <button id="import">
+          <svg><use href="#upload" /></svg>导入
+        </button>
+        <button id="export" disabled>
+          <svg><use href="#download" /></svg>导出
+        </button>
+      </footer>
+    </aside>
+    <main>
+      <header>
+        <h1 id="title">全部账号</h1>
+        <button id="edit-group" class="icon" title="编辑分组" hidden>
+          <svg><use href="#pen" /></svg>
+        </button>
+        <label class="search"
+          ><svg><use href="#magnify" /></svg
+          ><input type="search" id="search" placeholder="搜索账号" aria-label="搜索账号或备注"
+        /></label>
+        <button id="add-account" class="primary" disabled>
+          <svg><use href="#plus" /></svg>新增账号
+        </button>
+      </header>
+      <section id="accounts" aria-label="账号列表"></section>
+      <section id="empty" hidden>
+        <img src="shield.png" width="58" height="58" alt="" />
+        <p id="empty-text"></p>
+        <button id="retry" hidden>重试</button>
+      </section>
+    </main>
+    <template id="group-tools">
+      <div class="section-label">
+        分组<button class="icon" id="add-group" aria-label="新增分组" title="新增分组">
+          <svg><use href="#plus" /></svg>
+        </button>
+      </div>
+    </template>
+    <template id="group-item">
+      <button class="group">
+        <span class="mark"></span><span class="group-label"></span><small></small>
+      </button>
+    </template>
+    <template id="account-item">
+      <article class="account">
+        <span class="mark"></span>
+        <div class="details">
+          <strong class="name"></strong>
+          <div class="meta"><span class="service"></span><span class="note"></span></div>
+        </div>
+        <button class="copy" title="复制验证码">
+          <span class="code"></span><svg><use href="#duplicate" /></svg>
+        </button>
+        <div class="timer">
+          <svg viewBox="0 0 32 32">
+            <circle cx="16" cy="16" r="14" />
+            <circle class="arc" cx="16" cy="16" r="14" pathLength="100" /></svg
+          ><span></span>
+        </div>
+        <button class="icon edit" title="编辑账号">
+          <svg><use href="#pen" /></svg>
+        </button>
+        <button class="icon delete" title="删除账号">
+          <svg><use href="#trash" /></svg>
+        </button>
+      </article>
+    </template>
+    <dialog id="dialog">
+      <form id="form" autocomplete="off" novalidate>
+        <h2 id="heading"></h2>
+        <p id="question" hidden></p>
+        <div id="group-fields" hidden>
+          <label>分组名称<input id="group-name" maxlength="32" /></label>
+        </div>
+        <div id="account-fields" hidden>
+          <div class="pair">
+            <label>分组<select id="group"></select></label>
+            <label>账号名称<input id="name" maxlength="100" placeholder="名称或邮箱" /></label>
+          </div>
+          <label
+            >2FA 密钥<input
+              id="secret"
+              type="password"
+              autocomplete="new-password"
+              maxlength="4096"
+              spellcheck="false"
+          /></label>
+          <label>备注<input id="note" maxlength="200" placeholder="选填" /></label>
+        </div>
+        <div id="backup-fields" hidden>
+          <label id="scope-field">导出范围<select id="scope"></select></label>
+          <label
+            >备份密码<input
+              type="password"
+              id="password"
+              placeholder="8 至 128 个字符"
+              autocomplete="new-password"
+          /></label>
+          <label id="confirm-field"
+            >确认密码<input type="password" id="confirm-password" autocomplete="new-password"
+          /></label>
+        </div>
+        <p id="error" role="alert"></p>
+        <div class="actions">
+          <button type="button" id="remove-group" class="danger" hidden>删除分组</button>
+          <button type="button" id="cancel">取消</button>
+          <button type="submit" id="submit" class="primary">保存</button>
+        </div>
+      </form>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

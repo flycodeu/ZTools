@@ -39,6 +39,7 @@ import pluginScreenAPI from './plugin/screen'
 import pluginShellAPI from './plugin/shell'
 import pluginToastAPI from './plugin/toast'
 import pluginToolsAPI from './plugin/tools'
+import { initTwoFactor } from './plugin/twoFactor'
 import pluginUIAPI from './plugin/ui'
 import pluginUserAPI from './plugin/user'
 import pluginPaymentAPI from './plugin/payment'
@@ -162,6 +163,7 @@ class APIManager {
 
     // 初始化内置插件专用API
     internalPluginAPI.init(mainWindow, pluginManager)
+    initTwoFactor(mainWindow, pluginManager)
 
     // 初始化插件高级 API 权限管理（申请 / 审批 / 按通道授权）
     pluginInternalApiPermissionsAPI.init(mainWindow, pluginManager)

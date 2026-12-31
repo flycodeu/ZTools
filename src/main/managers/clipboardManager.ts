@@ -408,12 +408,27 @@ class ClipboardManager {
     }
   }
 
-  // 处理纯文本
-  private async handleText(): Promise<Partial<ClipboardItem>> {
+  /**
+   * 读取文本，过滤可识别的验证器密钥。
+   * @returns 可写入历史的文本记录，敏感或空内容返回 null。
+   */
+  private async handleText(): Promise<Partial<ClipboardItem> | null> {
     const text = clipboard.readText()
+    if (!text) return null
 
-    if (!text) {
-      return null as any
+    // 在缓存、预览日志和插件广播之前排除配置链接及常见分段或大写 Base32 密钥。
+    const value = text.trim()
+    const looksLikeKey =
+      value.length <= 256 &&
+      /^(?:[A-Z2-7]{16,}|(?:[A-Za-z2-7]{4} ){3,}[A-Za-z2-7]{4}|[A-Za-z2-7]{8}(?: [A-Za-z2-7]{8})+)={0,6}$/.test(
+        value
+      ) &&
+      /[2-7]/.test(value) &&
+      /[a-z]/i.test(value)
+    if (/otpauth(?:-migration)?:\/\//i.test(text) || looksLikeKey) {
+      this.lastCopiedContent = null
+      this.lastSavedHash = null
+      return null
     }
 
     // 记录最后一次复制的文本

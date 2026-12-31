@@ -7,8 +7,12 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '预发布版本号，例如 3.0.0-beta.1'
+        description: '版本号，例如 0.0.5 或 3.0.0-beta.1'
         required: true
+      windows_tag:
+        description: '仅构建 Windows x64，使用已有版本标签的源码'
+        type: boolean
+        default: false
       prerelease:
         description: '是否发布为 GitHub Pre-release'
         type: boolean
@@ -24,10 +28,14 @@ permissions:
 jobs:
   # 此分支的正式更新只发布 Windows x64，不依赖上游的 Apple 证书与同步服务。
   windows-release:
-    if: github.repository == 'flycodeu/ZTools' && github.event_name == 'push'
+    if: github.repository == 'flycodeu/ZTools' && (github.event_name == 'push' || inputs.windows_tag)
     runs-on: windows-latest
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'push' && github.ref_name || startsWith(inputs.version, 'v') && inputs.version || format('v{0}', inputs.version) }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: pnpm/action-setup@v4
         with:
           version: 10.33.0
@@ -38,7 +46,7 @@ jobs:
       - name: Check version and extract release notes
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          if ("v$version" -cne $env:GITHUB_REF_NAME) { throw 'Tag does not match package.json' }
+          if ("v$version" -cne $env:RELEASE_TAG) { throw 'Tag does not match package.json' }
           $notes = ((Get-Content changelog.md -Raw) -split '(?m)^---\s*$', 2)[0].Trim()
           if (($notes -split '\r?\n')[0] -ne "# $version") { throw 'Missing changelog entry' }
           Set-Content -Path "$env:RUNNER_TEMP/release-notes.md" -Value $notes -Encoding utf8
@@ -46,11 +54,22 @@ jobs:
         working-directory: internal-plugins/setting
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build:win
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && !inputs.publish_release
+        with:
+          name: artifact-windows-latest-x64
+          path: |
+            dist/*.exe
+            dist/*.blockmap
+            dist/*.zip
+            dist/latest.yml
       - name: Verify and publish Windows update
+        if: github.event_name == 'push' || inputs.publish_release
         env:
           GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          $tag = $env:RELEASE_TAG
           $base = "dist/ZTools-$($tag.Substring(1))-win-x64"
           $files = @("$base-setup.exe", "$base-setup.exe.blockmap", "$base.zip", 'dist/latest.yml')
           foreach ($file in $files) {
@@ -62,11 +81,11 @@ jobs:
           if ("v$($manifest.version)" -cne $tag -or $manifest.path -cne $setup.Name -or $manifest.sha512 -cne $digest -or
               $manifest.files[0].url -cne $setup.Name -or $manifest.files[0].size -ne $setup.Length -or
               $manifest.files[0].sha512 -cne $digest) { throw 'Invalid Windows update metadata' }
-          $flag = if ($tag.Contains('-')) { '--prerelease' } else { '--latest' }
+          $flag = if ($tag.Contains('-') -or $env:PRERELEASE -eq 'true') { '--prerelease' } else { '--latest' }
           gh release create $tag --verify-tag --title $tag --notes-file "$env:RUNNER_TEMP/release-notes.md" $flag $files
 
   build:
-    if: github.repository != 'flycodeu/ZTools' || github.event_name == 'workflow_dispatch'
+    if: github.repository != 'flycodeu/ZTools' || (github.event_name == 'workflow_dispatch' && !inputs.windows_tag)
     name: Build on ${{ matrix.os }} (${{ matrix.arch }})
     runs-on: ${{ matrix.os }}
 

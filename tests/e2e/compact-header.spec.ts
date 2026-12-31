@@ -25,7 +25,8 @@ interface DetachedWindowLayoutSnapshot {
  */
 async function launchTestApp(dataRoot: string, legacyRoot: string): Promise<ElectronApplication> {
   return await electron.launch({
-    args: [projectRoot],
+    // 固定此用例的像素比例，避免系统分数缩放导致整像素高度断言漂移。
+    args: [projectRoot, '--force-device-scale-factor=1'],
     cwd: projectRoot,
     env: {
       ...Object.fromEntries(
